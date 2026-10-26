@@ -40,15 +40,17 @@ It redacts the structured event once, in the logging process, and fails closed: 
 - **Fail closed** → OTP removes a crashing filter and logs the raw event. This filter never crashes, and a guard re-places it if anything displaces it.
 - **OTP crash reports** → `state`, `last_message`, `queue`, `postponed`, `messages`, `dictionary`, `mfargs` and stack-frame arguments are summarised, keeping the shape OTP's formatters expect.
 - **Keys, then markers, then patterns** → key rules are exact and cheap; `classify/2` marks values under uninformative keys; detectors scan text behind a literal prefilter.
-- **Built-in detectors** → email, JWT, bearer credentials, PEM private keys, URL credentials, provider API keys, card numbers (Luhn), IBAN (mod-97), personnummer (date and Luhn), international phone numbers, and opt-in IP addresses.
+- **Built-in detectors** → email, JWT, bearer credentials, PEM and PGP private keys, URL credentials, provider API keys, card numbers (Luhn), IBAN (mod-97), personnummer (date and Luhn), international phone numbers, and opt-in IP addresses.
 - **Keyed pseudonyms** → classes that need correlation become versioned HMAC pseudonyms. Without a key they are dropped, never hashed.
-- **Bounded** → depth, element count and scanned bytes are capped, and anything over a cap is replaced.
+- **Bounded** → depth, element count, bytes per binary, and bytes and terms per event are capped, and anything over a cap is replaced.
 - **Extensible** → detectors and key providers are behaviours.
 - **No dependencies** → `kernel`, `stdlib` and `crypto` only.
 
 ## Limits
 
 Redaction covers `logger`. It does not cover `sys:get_state/1`, remote shells, crash dumps or `io:format`. Positional record fields have no names at runtime, so key rules cannot see inside records; OTP state fields are summarised for that reason. Implement `format_status/1` with `logger_redact:format_status/2` in processes that hold sensitive state.
+
+The guard checks the filter's place every `guard_interval` milliseconds, so events logged between a displacement and the next check are not redacted. The HMAC key is kept out of printed terms, not hidden from code running on the node.
 
 See the [configuration guide](guides/configuration.md) for every option and default.
 

@@ -13,12 +13,18 @@ window a pseudonym belongs to. Without a loaded key, `hmac` falls back to
 -export([load/1]).
 
 load(#{path := Path}) ->
-    {ok, Key} = my_vault:read(Path),
-    {ok, ~"2026-10", Key}.
+    case my_vault:read(Path) of
+        {ok, Key} -> {ok, ~"2026-10", Key};
+        {error, _} = Error -> Error
+    end.
 ```
 
 Configure it as `#{hmac => #{key_provider => {my_vault_key, #{path => ...}}}}`.
-Keys must be at least 32 bytes.
+Keys must be at least 32 bytes. A provider that crashes or returns anything
+else is treated as `{error, provider_failed}` or `{error, invalid_return}`.
+
+The key is held in a closure in `persistent_term`, which keeps it out of
+printed terms and crash reports. Code running on the node can still read it.
 """.
 
 -export([load/1, pseudonym/3, erase/0]).
@@ -31,13 +37,17 @@ Keys must be at least 32 bytes.
 -doc "Loads a key from a provider and makes it active.".
 -spec load({module(), map()}) -> ok | {error, term()}.
 load({Module, Opts}) when is_atom(Module), is_map(Opts) ->
-    case Module:load(Opts) of
+    try Module:load(Opts) of
         {ok, KeyId, Key} when is_binary(KeyId), is_binary(Key), byte_size(Key) >= ?MIN_KEY_BYTES ->
             persistent_term:put(?PERSISTENT_KEY, {KeyId, fun() -> Key end});
         {ok, _KeyId, _Key} ->
             {error, invalid_key};
         {error, Reason} ->
-            {error, Reason}
+            {error, Reason};
+        _Other ->
+            {error, invalid_return}
+    catch
+        _:_ -> {error, provider_failed}
     end.
 
 -doc false.

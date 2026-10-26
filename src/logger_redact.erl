@@ -67,12 +67,15 @@ uninstall() ->
     ok = logger_redact_policy:erase(),
     logger_redact_key:erase().
 
--doc "Checks that the filter is installed and runs first.".
+-doc "Checks that the filter is installed, runs first and is this library's filter.".
 -spec assert_installed() -> ok | {error, not_installed | not_first}.
 assert_installed() ->
+    Filter = fun logger_redact_filter:filter/2,
     case logger:get_primary_config() of
-        #{filters := [{?FILTER_ID, _} | _]} ->
+        #{filters := [{?FILTER_ID, {Fun, _}} | _]} when Fun =:= Filter ->
             ok;
+        #{filters := [{?FILTER_ID, _} | _]} ->
+            {error, not_installed};
         #{filters := Filters} ->
             case lists:keymember(?FILTER_ID, 1, Filters) of
                 true -> {error, not_first};

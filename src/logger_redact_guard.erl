@@ -2,7 +2,9 @@
 -moduledoc ~"""
 Keeps the filter first in the primary filter list. Every `guard_interval`
 milliseconds it checks the placement, puts the filter back if another filter
-was prepended or the filter was removed, and logs an alert.
+was prepended or the filter was removed, and logs an alert. Events logged
+between a displacement and the next check are not redacted, so the exposure
+window is up to `guard_interval`.
 """.
 -behaviour(gen_server).
 

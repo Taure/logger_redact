@@ -10,7 +10,11 @@ callbacks run per scanned binary and must be cheap.
 passed to `scan/2`. Return `[]` to be called for every binary.
 
 `scan/2` returns the byte spans to redact, or `error` when the scan could not
-complete (for example a regex match limit). An error redacts the whole binary.
+complete (for example a regex match limit). An error, a crash or a span outside
+the text redacts the whole binary.
+
+Text is not guaranteed to be valid UTF-8. `compile/2` therefore compiles
+byte-oriented patterns, which match ASCII in UTF-8 text as expected.
 
 ```erlang
 -module(my_detect_ticket).
@@ -39,7 +43,7 @@ class(_State) -> ticket.
 -doc "Compiles `Pattern` for use with `regex/2,3`, taking `match_limit` from `Opts`.".
 -spec compile(iodata(), map()) -> regex_state().
 compile(Pattern, Opts) ->
-    {ok, {re_pattern, _, _, _, _} = MP} = re:compile(Pattern, [unicode]),
+    {ok, {re_pattern, _, _, _, _} = MP} = re:compile(Pattern),
     case maps:get(match_limit, Opts, 100000) of
         Limit when is_integer(Limit), Limit > 0 -> #{mp => MP, match_limit => Limit}
     end.

@@ -17,6 +17,10 @@ Every key is optional. Omitted keys take the defaults listed in the
     password,
     passwd,
     pwd,
+    pass,
+    passphrase,
+    credential,
+    credentials,
     secret,
     client_secret,
     api_key,
@@ -38,6 +42,7 @@ Every key is optional. Omitted keys take the defaults listed in the
     cvv,
     cvc,
     pin,
+    pin_code,
     dsn
 ]).
 -define(DENY_STEMS, [~"passw", ~"secret", ~"token", ~"apikey", ~"privatekey", ~"authoriz"]).
@@ -88,7 +93,7 @@ Every key is optional. Omitted keys take the defaults listed in the
     logger_redact_detect_phone
 ]).
 -define(OTP_SUMMARISE, [
-    state, last_message, queue, postponed, messages, dictionary, log, timeouts, mfargs
+    state, last_message, message, queue, postponed, messages, dictionary, log, timeouts, mfargs
 ]).
 
 -type class() :: atom().
@@ -105,7 +110,9 @@ Every key is optional. Omitted keys take the defaults listed in the
     match_limit => pos_integer(),
     max_depth => pos_integer(),
     max_elements => pos_integer(),
-    max_scan_bytes => pos_integer()
+    max_scan_bytes => pos_integer(),
+    max_event_bytes => pos_integer(),
+    max_event_terms => pos_integer()
 }.
 -type policy() :: #{
     keys := #{binary() => {class, class()} | allow},
@@ -120,6 +127,9 @@ Every key is optional. Omitted keys take the defaults listed in the
     max_depth := pos_integer(),
     max_elements := pos_integer(),
     max_scan_bytes := pos_integer(),
+    max_event_bytes := pos_integer(),
+    max_event_terms := pos_integer(),
+    budget := counters:counters_ref() | none,
     otp := boolean()
 }.
 
@@ -138,7 +148,9 @@ defaults() ->
         match_limit => 100000,
         max_depth => 12,
         max_elements => 2000,
-        max_scan_bytes => 16384
+        max_scan_bytes => 16384,
+        max_event_bytes => 262144,
+        max_event_terms => 100000
     }.
 
 -doc "Compiles a configuration. Raises on invalid input, so call it before installing.".
@@ -173,6 +185,9 @@ compile(Config) when is_map(Config) ->
         max_depth => positive(maps:get(max_depth, Merged)),
         max_elements => positive(maps:get(max_elements, Merged)),
         max_scan_bytes => positive(maps:get(max_scan_bytes, Merged)),
+        max_event_bytes => positive(maps:get(max_event_bytes, Merged)),
+        max_event_terms => positive(maps:get(max_event_terms, Merged)),
+        budget => none,
         otp => false
     }.
 
@@ -184,12 +199,20 @@ policy is compiled and stored.
 -spec current() -> policy().
 current() ->
     case stored() of
+        undefined -> default();
+        Policy -> Policy
+    end.
+
+%% Replacing a persistent term costs a node-wide scan, so concurrent first
+%% events check again after compiling instead of each storing a copy.
+default() ->
+    Policy = compile(#{}),
+    case stored() of
         undefined ->
-            Policy = compile(#{}),
             store(Policy),
             Policy;
-        Policy ->
-            Policy
+        Stored ->
+            Stored
     end.
 
 -spec stored() -> dynamic().

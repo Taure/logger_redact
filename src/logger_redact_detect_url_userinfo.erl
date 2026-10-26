@@ -5,7 +5,9 @@
 -export([init/1, keywords/1, scan/2, class/1]).
 
 init(Opts) ->
-    logger_redact_detector:compile(~"[A-Za-z][A-Za-z0-9+.-]*://([^/\\s:@]+:[^/\\s@]+)@", Opts).
+    logger_redact_detector:compile(
+        ~"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,31}://([^/\\s:@]+:\\S+)@", Opts
+    ).
 
 keywords(_State) -> [~"://"].
 

@@ -58,7 +58,11 @@ deny_keys_in_every_form(_Config) ->
     Out = logger_redact:redact(#{
         password => ~"c1", ~"Password" => ~"c2", "API-Key" => ~"c3", [{x_api_key, ~"c4"}] => ok
     }),
-    no_canaries(Out, [~"c1", ~"c2", ~"c3", ~"c4"]).
+    no_canaries(Out, [~"c1", ~"c2", ~"c3", ~"c4"]),
+    More = logger_redact:redact(#{
+        passphrase => ~"c5", credentials => #{pass => ~"c6"}, pin_code => ~"c7", pass => ~"c8"
+    }),
+    no_canaries(More, [~"c5", ~"c6", ~"c7", ~"c8"]).
 
 stems_catch_compound_keys(_Config) ->
     ok = logger_redact:install(),

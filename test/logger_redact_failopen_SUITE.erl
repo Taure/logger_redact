@@ -16,7 +16,10 @@
     missing_policy_falls_back_to_defaults/1,
     redactor_survives_invalid_utf8_key/1,
     assert_installed_detects_displacement/1,
-    crashing_detector_emits_safe_event/1,
+    crashing_detector_redacts_value/1,
+    foreign_filter_under_our_id_is_not_installed/1,
+    crashing_key_provider_installs_with_drop/1,
+    bad_return_key_provider_does_not_log_key/1,
     malformed_event_is_stopped/1,
     env_key_provider/1
 ]).
@@ -29,7 +32,10 @@ all() ->
         missing_policy_falls_back_to_defaults,
         redactor_survives_invalid_utf8_key,
         assert_installed_detects_displacement,
-        crashing_detector_emits_safe_event,
+        crashing_detector_redacts_value,
+        foreign_filter_under_our_id_is_not_installed,
+        crashing_key_provider_installs_with_drop,
+        bad_return_key_provider_does_not_log_key,
         malformed_event_is_stopped,
         env_key_provider
     ].
@@ -120,15 +126,33 @@ assert_installed_detects_displacement(_Config) ->
     ok = logger_redact:install(),
     ok = logger_redact:assert_installed().
 
-crashing_detector_emits_safe_event(_Config) ->
+crashing_detector_redacts_value(_Config) ->
     ok = logger_redact:install(#{detectors => [{lr_test_detector, #{mode => crash}}]}),
     Canary = ~"canary-TCK-12345678",
-    ?LOG_ERROR(#{note => Canary}),
+    ?LOG_ERROR(#{note => Canary, other => ~"kept"}),
     Events = lr_capture_h:collect(200),
     ok = logger_redact:assert_installed(),
-    [#{msg := {report, #{logger_redact := failed, error := error}}, meta := Meta}] = Events,
-    [] = maps:keys(maps:without([time, pid, gl, mfa, file, line, domain], Meta)),
+    [#{msg := {report, #{note := ~"[REDACTED:ticket]", other := ~"kept"}}}] = Events,
     survived(Canary, Events).
+
+foreign_filter_under_our_id_is_not_installed(_Config) ->
+    ok = logger:add_primary_filter(logger_redact, {fun ?MODULE:passthrough_filter/2, []}),
+    {error, not_installed} = logger_redact:assert_installed(),
+    ok = logger_redact:install(),
+    ok = logger_redact:assert_installed().
+
+crashing_key_provider_installs_with_drop(_Config) ->
+    ok = logger_redact:install(#{hmac => #{key_provider => {lr_test_key, #{crash => true}}}}),
+    ok = logger_redact:assert_installed(),
+    #{email := ~"[REDACTED:email]"} = logger_redact:redact(#{email => ~"anna@example.se"}).
+
+bad_return_key_provider_does_not_log_key(_Config) ->
+    Key = ~"canary-raw-key-0123456789abcdef0123",
+    {error, invalid_return} = logger_redact_key:load({lr_test_key, #{bare => Key}}),
+    ok = logger_redact:install(#{hmac => #{key_provider => {lr_test_key, #{bare => Key}}}}),
+    Events = lr_capture_h:collect(200),
+    [_ | _] = [E || #{msg := {report, #{what := logger_redact_key_unavailable}}} = E <- Events],
+    survived(Key, Events).
 
 malformed_event_is_stopped(_Config) ->
     stop = apply(logger_redact_filter, filter, [#{level => error}, []]),
@@ -139,9 +163,12 @@ malformed_event_is_stopped(_Config) ->
 env_key_provider(_Config) ->
     Name = "LOGGER_REDACT_TEST_KEY",
     {error, not_set} = logger_redact_key_env:load(#{env => Name}),
-    true = os:putenv(Name, binary_to_list(binary:copy(~"k", 32))),
+    true = os:putenv(Name, "not base64!"),
+    {error, invalid} = logger_redact_key_env:load(#{env => Name}),
+    true = os:putenv(Name, binary_to_list(base64:encode(binary:copy(~"k", 32))) ++ "\n"),
     try
-        {ok, ~"k1", _} = logger_redact_key_env:load(#{env => Name}),
+        {ok, ~"k1", Key} = logger_redact_key_env:load(#{env => Name}),
+        32 = byte_size(Key),
         ok = logger_redact:install(#{
             hmac => #{key_provider => {logger_redact_key_env, #{env => Name}}}
         }),

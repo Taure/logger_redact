@@ -11,6 +11,7 @@
     bearer_keeps_scheme/1,
     pem_block/1,
     pem_truncated/1,
+    pgp_private_key/1,
     url_userinfo/1,
     api_keys/1,
     pan_requires_luhn/1,
@@ -34,6 +35,7 @@ all() ->
         bearer_keeps_scheme,
         pem_block,
         pem_truncated,
+        pgp_private_key,
         url_userinfo,
         api_keys,
         pan_requires_luhn,
@@ -78,9 +80,20 @@ pem_block(_Config) ->
 pem_truncated(_Config) ->
     ~"x [REDACTED:secret]" = r(~"x -----BEGIN EC PRIVATE KEY-----\nMHcCAQEE").
 
+pgp_private_key(_Config) ->
+    Pgp = ~"-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBF\n-----END PGP PRIVATE KEY BLOCK-----",
+    ~"k [REDACTED:secret] end" = r(<<"k ", Pgp/binary, " end">>),
+    Public = ~"-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQENBF\n-----END PGP PUBLIC KEY BLOCK-----",
+    true = Public =:= r(Public).
+
 url_userinfo(_Config) ->
     ~"postgres://[REDACTED:secret]@db:5432/app" = r(~"postgres://app:hunter2@db:5432/app"),
-    ~"https://example.se/a:b@c" = r(~"https://example.se/a:b@c").
+    ~"https://example.se/a:b@c" = r(~"https://example.se/a:b@c"),
+    ~"postgres://[REDACTED:secret]@db" = r(~"postgres://app:pa/ss@db"),
+    ~"postgres://[REDACTED:secret]@db/app" = r(~"postgres://app:p@ss/w0rd@db/app"),
+    Long = <<(binary:copy(~"a", 20000))/binary, "://">>,
+    {Micros, _} = timer:tc(fun() -> r(Long) end),
+    true = Micros < 50000.
 
 api_keys(_Config) ->
     Keys = [
