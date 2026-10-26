@@ -25,8 +25,18 @@
     huge_values_are_bounded/1,
     large_fields_do_not_blank_others/1,
     report_cb_with_captured_data_is_removed/1,
-    report_cb_rebuilding_text_is_removed/1,
-    clean_report_cb_is_kept/1,
+    report_cb_output_is_scanned/1,
+    clean_report_cb_output_is_kept/1,
+    failing_report_cb_is_removed/1,
+    report_cb_survives_formatter/1,
+    render_is_not_shortened/1,
+    error_logger_report_is_scanned_rendered/1,
+    long_keys_are_bounded/1,
+    drop_does_not_convert/1,
+    shared_lists_are_bounded/1,
+    integer_printed_text_is_scanned/1,
+    format_without_args_is_rendered/1,
+    oversized_report_keeps_metadata/1,
     invalid_code_point_charlist_is_scanned/1,
     cut_does_not_leave_partial_value/1,
     improper_lists_keep_the_event/1,
@@ -54,8 +64,18 @@ all() ->
         huge_values_are_bounded,
         large_fields_do_not_blank_others,
         report_cb_with_captured_data_is_removed,
-        report_cb_rebuilding_text_is_removed,
-        clean_report_cb_is_kept,
+        report_cb_output_is_scanned,
+        clean_report_cb_output_is_kept,
+        failing_report_cb_is_removed,
+        report_cb_survives_formatter,
+        render_is_not_shortened,
+        error_logger_report_is_scanned_rendered,
+        long_keys_are_bounded,
+        drop_does_not_convert,
+        shared_lists_are_bounded,
+        integer_printed_text_is_scanned,
+        format_without_args_is_rendered,
+        oversized_report_keeps_metadata,
         invalid_code_point_charlist_is_scanned,
         cut_does_not_leave_partial_value,
         improper_lists_keep_the_event,
@@ -212,16 +232,114 @@ report_cb_with_captured_data_is_removed(_Config) ->
     #{meta := Meta} = filter_report(#{what => login}, #{report_cb => Fun}),
     false = maps:is_key(report_cb, Meta).
 
-report_cb_rebuilding_text_is_removed(_Config) ->
-    Fun = fun lr_test_fun:join_report/1,
-    #{meta := Meta} = filter_report(#{u => ~"anna", d => ~"example.se"}, #{report_cb => Fun}),
-    false = maps:is_key(report_cb, Meta).
+report_cb_output_is_scanned(_Config) ->
+    Report = #{u => ~"anna", d => ~"example.se"},
+    [
+        begin
+            #{meta := #{report_cb := Kept}} = filter_report(Report, #{report_cb => Fun}),
+            {"~ts", [Text]} = Kept(Report),
+            absent(Text, ~"anna"),
+            {_, _} = binary:match(Text, ~"[REDACTED:email]")
+        end
+     || Fun <- [fun lr_test_fun:join_report/1, fun lr_test_fun:join_report/2]
+    ].
 
-clean_report_cb_is_kept(_Config) ->
-    Fun = fun lr_test_fun:join_report/1,
+clean_report_cb_output_is_kept(_Config) ->
     #{meta := #{report_cb := Kept}} =
-        filter_report(#{u => ~"anna", d => ~"local"}, #{report_cb => Fun}),
-    true = Kept =:= Fun.
+        filter_report(#{u => ~"anna", d => ~"local"}, #{report_cb => fun lr_test_fun:join_report/1}),
+    {"~ts", [~"anna@local"]} = Kept(#{}).
+
+failing_report_cb_is_removed(_Config) ->
+    Report = #{u => ~"anna", d => ~"example.se"},
+    [
+        begin
+            #{meta := Meta} = filter_report(Report, #{report_cb => Fun}),
+            false = maps:is_key(report_cb, Meta)
+        end
+     || Fun <- [
+            fun lr_test_fun:crash_report/1,
+            fun lr_test_fun:text_report/1,
+            fun lr_test_fun:error_report/2
+        ]
+    ].
+
+report_cb_survives_formatter(_Config) ->
+    Event = filter_report(
+        #{u => ~"anna", d => ~"example.se"}, #{report_cb => fun lr_test_fun:join_report/1}
+    ),
+    Out = to_binary(
+        logger_redact_formatter:format(
+            Event#{meta := (maps:get(meta, Event))#{time => logger:timestamp()}},
+            #{formatter => {logger_formatter, #{}}}
+        )
+    ),
+    absent(Out, ~"anna"),
+    {_, _} = binary:match(Out, ~"[REDACTED:email]").
+
+render_is_not_shortened(_Config) ->
+    Pad = binary:copy(~"x", 9000),
+    #{msg := {string, Bearer}} = filter(
+        {"~s~s", [<<Pad/binary, " Bearer ">>, ~"opaqueTOKEN123456"]}
+    ),
+    absent(Bearer, ~"opaqueTOKEN"),
+    #{msg := {string, Url}} = filter({"~s~s", [<<Pad/binary, " postgres://app:">>, ~"pw@db/x"]}),
+    absent(Url, ~"app:pw").
+
+error_logger_report_is_scanned_rendered(_Config) ->
+    Report = #{
+        label => {error_logger, error_msg}, format => "~s@~s", args => ["anna", "example.se"]
+    },
+    #{msg := {report, #{label := {error_logger, error_msg}, format := "~ts", args := [Text]}}} =
+        filter_report(Report),
+    absent(Text, ~"anna"),
+    #{msg := {report, #{format := "~s@~s", args := ["anna", "local"]}}} =
+        filter_report(Report#{args := ["anna", "local"]}).
+
+long_keys_are_bounded(_Config) ->
+    Big = binary:copy(~"k", 1002000),
+    Keys = #{binary:part(Big, I, 1000000) => 1 || I <- lists:seq(1, 1000)},
+    Tail = lists:duplicate(100000, $k),
+    Lists = #{[I | Tail] => 1 || I <- lists:seq($a, $z)},
+    {Micros, _Out} = timer:tc(fun() -> {r(Keys), r(Lists), filter_report(#{}, Keys)} end),
+    ct:log("~p ms", [Micros div 1000]),
+    true = Micros < 1000000,
+    #{} = Long = r(#{binary:copy(~"k", 300) => ~"v"}),
+    [~"[REDACTED:secret]"] = maps:values(Long).
+
+drop_does_not_convert(_Config) ->
+    Shared = lists:duplicate(100000, $a),
+    Values = lists:duplicate(2000, Shared),
+    {Micros, Out} = timer:tc(fun() ->
+        {r(#{password => Values}), r(logger_redact:classify(email, Values))}
+    end),
+    ct:log("~p ms", [Micros div 1000]),
+    true = Micros < 100000,
+    {#{password := ~"[REDACTED:secret]"}, ~"[REDACTED:email]"} = Out.
+
+shared_lists_are_bounded(_Config) ->
+    Dag = dag(40),
+    {Micros, _Out} = timer:tc(fun() -> {r({string_like, Dag}), filter({string, Dag})} end),
+    ct:log("~p ms", [Micros div 1000]),
+    true = Micros < 500000.
+
+integer_printed_text_is_scanned(_Config) ->
+    absent(r("anna@example.se" ++ [ok]), ~"anna"),
+    absent(r(appended("anna@example.se", ok)), ~"anna"),
+    absent(r("4111111111111111" ++ [ok]), ~"4111111111111111"),
+    absent(r("anna" ++ [-1] ++ "@example.se"), ~"example.se"),
+    [~"a", ok] = r([~"a", ok]).
+
+format_without_args_is_rendered(_Config) ->
+    #{msg := {string, Out}} = filter({"Authorization: Bearer~nopaqueTOKEN123456", []}),
+    absent(Out, ~"opaqueTOKEN"),
+    #{msg := {"plain~n", []}} = filter({"plain~n", []}).
+
+oversized_report_keeps_metadata(_Config) ->
+    ok = logger_redact:install(#{max_elements => 10}),
+    Report = #{N => ~"anna@example.se" || N <- lists:seq(1, 20)},
+    #{msg := {report, #{logger_redact := Summary}}, meta := #{request_id := ~"r-1"}} =
+        filter_report(Report, #{request_id => ~"r-1"}),
+    absent(term_to_binary(Summary), ~"anna").
 
 invalid_code_point_charlist_is_scanned(_Config) ->
     absent(r("anna@example.se" ++ [-1]), ~"anna"),
@@ -258,6 +376,21 @@ filter_report(Report, Meta) ->
 
 r(Term) ->
     logger_redact:redact(Term).
+
+dag(0) ->
+    [];
+dag(N) ->
+    Shared = dag(N - 1),
+    [Shared | Shared].
+
+-spec appended(list(), dynamic()) -> dynamic().
+appended(List, Tail) ->
+    List ++ Tail.
+
+to_binary(Chardata) ->
+    case unicode:characters_to_binary(Chardata) of
+        Binary when is_binary(Binary) -> Binary
+    end.
 
 -spec improper(term(), dynamic()) -> dynamic().
 improper(Head, Tail) ->

@@ -54,7 +54,21 @@ Every key is optional. Omitted keys take the defaults listed in the
     ~"credential",
     ~"credentials",
     ~"dsn",
-    ~"sessionid"
+    ~"sessionid",
+    ~"sessionkey",
+    ~"accesskey",
+    ~"signingkey",
+    ~"xauth",
+    ~"bearer",
+    ~"jwt",
+    ~"cvc",
+    ~"cvv",
+    ~"cvv2",
+    ~"otp",
+    ~"otpcode",
+    ~"mfacode",
+    ~"recoverycode",
+    ~"ssn"
 ]).
 -define(DENY_STEMS, [~"passw", ~"secret", ~"token", ~"apikey", ~"privatekey", ~"authoriz"]).
 -define(KEY_CLASSES, #{
@@ -252,14 +266,16 @@ erase() ->
 normalise_key(Key) when is_atom(Key) ->
     normalise_key(atom_to_binary(Key));
 normalise_key(Key) when is_binary(Key) ->
-    <<<<(fold(C))>> || <<C>> <= Key, C =/= $_, C =/= $->>;
+    <<<<(fold(C))>> || <<C>> <= Key, not separator(C)>>;
 normalise_key(Key) when is_list(Key) ->
     case io_lib:printable_unicode_list(Key) of
-        true -> <<<<(fold(C))/utf8>> || C <- Key, is_integer(C), C =/= $_, C =/= $->>;
+        true -> <<<<(fold(C))/utf8>> || C <- Key, is_integer(C), not separator(C)>>;
         false -> undefined
     end;
 normalise_key(_Key) ->
     undefined.
+
+separator(C) -> C =:= $_ orelse C =:= $- orelse C =:= $\s orelse C =:= $..
 
 fold(C) when C >= $A, C =< $Z -> C + 32;
 fold(C) -> C.

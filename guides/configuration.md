@@ -7,7 +7,7 @@ key of the `logger_redact` application environment. Every key is optional.
 |---|---|---|
 | `deny_keys` | `password`, `pass`, `passphrase`, `secret`, `credentials`, `token`, `api_key`, `authorization`, `cookie`, `session_id`, `pin_code` and others | Keys whose values are always dropped as class `secret` |
 | `deny_stems` | `passw`, `secret`, `token`, `apikey`, `privatekey`, `authoriz` | Substrings that mark a key as `secret` |
-| `deny_suffixes` | `pass`, `pwd`, `passwd`, `pin`, `cookie`, `credential`, `credentials`, `dsn`, `sessionid` | Endings that mark a key as `secret`, such as `db_pass` or `session_cookie` |
+| `deny_suffixes` | `pass`, `pwd`, `pin`, `cookie`, `credentials`, `dsn`, `sessionid`, `accesskey`, `signingkey`, `bearer`, `jwt`, `cvc`, `cvv`, `otp`, `ssn` and others | Endings that mark a key as `secret`, such as `db_pass`, `card_cvv` or `user_otp` |
 | `key_classes` | `email`, `phone`, `msisdn`, `ip`, `device_id`, `personnummer`, `card_number`, `iban` and others | Maps a key to a class |
 | `allow_keys` | `[]` | Keys whose values are kept as they are, without scanning |
 | `actions` | see below | Maps a class to `drop`, `hmac` or `keep` |
@@ -21,9 +21,10 @@ key of the `logger_redact` application environment. Every key is optional.
 | `max_event_bytes` | `65536` | Bytes scanned per event, counting text in a list again when the list is scanned joined; text after that is replaced. The message and the metadata each get this budget |
 | `max_event_terms` | `20000` | List, map and tuple elements walked per event; containers after that are replaced |
 
-Keys are compared after lowercasing ASCII and removing `_` and `-`, so
-`password`, `Password`, `"pass-word"` and `<<"PASS_WORD">>` are the same key.
-Atom, binary and charlist keys are treated alike.
+Keys are compared after lowercasing ASCII and removing `_`, `-`, spaces and
+`.`, so `password`, `Password`, `"pass-word"` and `<<"Pass Word">>` are the
+same key. Atom, binary and charlist keys are treated alike. A binary or
+charlist key longer than 256 bytes is treated as `secret`.
 
 ## What is scanned
 
@@ -36,11 +37,18 @@ the first element of a pair are not scanned.
 A `{Format, Args}` message is rendered with the redacted arguments and the
 result scanned, since text can be split between the format string and the
 arguments. If anything is found, the message becomes `{string, Text}`;
-otherwise it is passed on unchanged.
+otherwise it is passed on unchanged. The `format` and `args` of a report, as
+`error_logger` sends, are treated the same way.
 
-A `report_cb` in the metadata runs after the filter. It is kept only if it
-captures no variables and its output for the redacted report scans clean.
-Otherwise it is removed and the formatter prints the redacted report.
+A `report_cb` in the metadata would run after the filter, so it is run on the
+redacted report in the filter and replaced by its scanned output. A
+`report_cb` that captures variables, crashes or does not return text is
+removed, and the formatter prints the redacted report.
+
+A list that is not text, such as a charlist ending in an atom, is printed
+with its characters as integers, so those characters are scanned as text.
+A report too large to walk becomes `#{logger_redact => Summary}`, keeping the
+metadata.
 
 Text is scanned up to `max_scan_bytes`. The cut moves back to the last
 whitespace in the final 256 bytes, so no partial value is left before the

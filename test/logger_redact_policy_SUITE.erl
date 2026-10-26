@@ -74,6 +74,27 @@ deny_keys_in_every_form(_Config) ->
         compass => ~"c16"
     }),
     no_canaries(Suffixed, [~"c9", ~"c10", ~"c11", ~"c12", ~"c13", ~"c14", ~"c15", ~"c16"]),
+    Compound = [
+        card_cvc,
+        card_cvv,
+        cvv2,
+        user_otp,
+        otp_code,
+        totp,
+        mfa_code,
+        recovery_code,
+        user_ssn,
+        access_key,
+        signing_key,
+        session_key,
+        bearer,
+        id_jwt,
+        ~"X-Auth",
+        ~"Pass Word",
+        "db.password"
+    ],
+    #{} = Codes = logger_redact:redact(#{K => 123456 || K <- Compound}),
+    [~"[REDACTED:secret]"] = lists:usort(maps:values(Codes)),
     ok = logger_redact:install(#{deny_suffixes => []}),
     #{db_pass := ~"kept"} = logger_redact:redact(#{db_pass => ~"kept"}).
 
@@ -104,7 +125,10 @@ key_class_with_hmac_key_pseudonymises(_Config) ->
         logger_redact:redact(#{
             email => ~"anna@example.se", address => logger_redact:classify(email, #{a => 1})
         }),
-    {ok, _} = {ok, binary:decode_hex(Hex)}.
+    {ok, _} = {ok, binary:decode_hex(Hex)},
+    ok = logger_redact:install(hmac(#{max_event_bytes => 20})),
+    {{email, <<"[email:t1:", _/binary>>}, {email, ~"[REDACTED:email]"}} =
+        logger_redact:redact({{email, ~"anna@example.se"}, {email, ~"bob@example.se"}}).
 
 pseudonyms_are_class_scoped_and_stable(_Config) ->
     ok = logger_redact:install(hmac(#{actions => #{device_id => hmac}})),

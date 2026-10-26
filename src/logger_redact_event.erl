@@ -9,6 +9,7 @@
 -define(TRUNCATED, ~"[TRUNCATED]").
 -define(MIN_SCANNED_INTEGER, 1000000000).
 -define(MAX_SCANNED_INTEGER, (1 bsl 128)).
+-define(MAX_KEY_BYTES, 256).
 -define(IS_CLASS(Atom), (Atom =:= error orelse Atom =:= exit orelse Atom =:= throw)).
 -define(META_PASSTHROUGH, [
     time, pid, gl, mfa, file, line, domain, report_cb, error_logger, logger_formatter
@@ -19,7 +20,7 @@ redact(#{msg := Msg, meta := Meta} = Event, Policy) ->
     Ctx = budgeted(Policy#{otp := is_otp(Meta)}),
     Redacted = msg(Msg, Ctx),
     RedactedMeta = meta(Meta, budgeted(Policy#{otp := false})),
-    Event#{msg := Redacted, meta := report_cb(Redacted, RedactedMeta, Ctx)}.
+    Event#{msg := Redacted, meta := report_cb(Redacted, RedactedMeta, budgeted(Ctx))}.
 
 -spec term(term(), logger_redact_policy:policy()) -> term().
 term(Term, Policy) ->
@@ -31,8 +32,19 @@ budgeted(#{max_event_bytes := Bytes, max_event_terms := Terms} = Policy) ->
 is_otp(#{domain := [otp | _]}) -> true;
 is_otp(_Meta) -> false.
 
+%% error_logger reports carry a format and arguments that formatters such as
+%% nova_jsonlogger render themselves, so they are scanned rendered.
+msg({report, #{format := Format, args := Args} = Report}, Ctx) when is_list(Args) ->
+    case {walk(maps:without([format, args], Report), Ctx, 0), msg({Format, Args}, Ctx)} of
+        {#{} = Walked, {string, Text}} -> {report, Walked#{format => "~ts", args => [Text]}};
+        {#{} = Walked, {F, A}} -> {report, Walked#{format => F, args => A}};
+        {Summary, _Msg} -> {report, #{logger_redact => Summary}}
+    end;
 msg({report, Report}, Ctx) ->
-    {report, walk(Report, Ctx, 0)};
+    case walk(Report, Ctx, 0) of
+        Walked when is_map(Walked); is_list(Walked) -> {report, Walked};
+        Summary -> {report, #{logger_redact => Summary}}
+    end;
 msg({string, String}, Ctx) ->
     {string, chardata(String, Ctx)};
 msg({Format, Args}, Ctx) when is_list(Args) ->
@@ -51,10 +63,8 @@ format_text(Format, #{max_scan_bytes := Max}) ->
 %% Text can be split between the format string and its arguments, as in
 %% {"~s@~s", [User, Domain]}, so the rendered line is scanned. The event keeps
 %% its format and arguments when nothing is found.
-formatted(Format, Text, [], Ctx) ->
-    format_only(Format, Text, [], Ctx);
 formatted(Format, Text, Args, Ctx) ->
-    case rendered(Format, Args, Ctx) of
+    case rendered(Format, Args) of
         {ok, Rendered} ->
             case {text(Rendered, Ctx), text(Text, Ctx)} of
                 {Rendered, Text} -> {Format, Args};
@@ -72,56 +82,54 @@ format_only(Format, Text, Args, Ctx) ->
         RedactedFormat -> {string, RedactedFormat}
     end.
 
-rendered(Format, Args, #{max_scan_bytes := Max}) ->
-    try io_lib:format(Format, Args, [{chars_limit, Max}]) of
+%% A chars_limit would shorten the earlier arguments and keep the later ones,
+%% hiding a join that the formatter prints in full. The arguments are already
+%% bounded by the walk.
+rendered(Format, Args) ->
+    try io_lib:format(Format, Args) of
         Chars -> characters(Chars)
     catch
         _:_ -> error
     end.
 
 %% A report_cb runs in the formatter, after this filter, and can rebuild
-%% sensitive text from redacted fields or print what its closure captured.
-%% It is kept only if it captures nothing and its output scans clean;
-%% otherwise the formatter falls back to printing the redacted report.
+%% sensitive text from redacted fields, print what its closure captured, or
+%% crash in a way the formatter prints with its arguments. It is run here
+%% instead and replaced by its scanned output. A report_cb that captures
+%% variables or does not return text is removed, and the formatter prints the
+%% redacted report.
 report_cb({report, Report}, #{report_cb := Fun} = Meta, Ctx) when is_function(Fun) ->
-    case erlang:fun_info(Fun, env) =:= {env, []} andalso report_text(Fun, Report, Ctx) of
-        {ok, Text} ->
-            case text(Text, Ctx) of
-                Text -> Meta;
-                _Redacted -> maps:remove(report_cb, Meta)
-            end;
-        crashed ->
-            Meta;
-        _Unsafe ->
-            maps:remove(report_cb, Meta)
+    case erlang:fun_info(Fun, module) =:= {module, ?MODULE} of
+        true -> Meta;
+        false -> rendered_report_cb(Fun, Report, Meta, Ctx)
     end;
 report_cb(_Msg, Meta, _Ctx) ->
     Meta.
 
-report_text(Fun, Report, Ctx) when is_function(Fun, 1) ->
+rendered_report_cb(Fun, Report, Meta, Ctx) ->
+    case erlang:fun_info(Fun, env) =:= {env, []} andalso report_text(Fun, Report) of
+        {ok, Text} ->
+            Scanned = text(Text, Ctx),
+            Meta#{report_cb := fun(_Report) -> {"~ts", [Scanned]} end};
+        _Unsafe ->
+            maps:remove(report_cb, Meta)
+    end.
+
+report_text(Fun, Report) when is_function(Fun, 1) ->
     try Fun(Report) of
-        {Format, Args} when is_list(Args) ->
-            case rendered(Format, Args, Ctx) of
-                {ok, Text} -> {ok, Text};
-                error -> crashed
-            end;
-        _Other ->
-            crashed
+        {Format, Args} when is_list(Args) -> rendered(Format, Args);
+        _Other -> error
     catch
-        _:_ -> crashed
+        _:_ -> error
     end;
-report_text(Fun, Report, #{max_scan_bytes := Max}) when is_function(Fun, 2) ->
-    try Fun(Report, #{depth => unlimited, chars_limit => Max, single_line => false}) of
-        Chars ->
-            case characters(Chars) of
-                {ok, Text} -> {ok, Text};
-                error -> crashed
-            end
+report_text(Fun, Report) when is_function(Fun, 2) ->
+    try Fun(Report, #{depth => unlimited, chars_limit => unlimited, single_line => true}) of
+        Chars -> characters(Chars)
     catch
-        _:_ -> crashed
+        _:_ -> error
     end;
-report_text(_Fun, _Report, _Ctx) ->
-    unsafe.
+report_text(_Fun, _Report) ->
+    error.
 
 meta(Meta, Policy) ->
     #{K => meta_value(K, V, Policy) || K := V <- Meta}.
@@ -213,22 +221,33 @@ classified(Class, Value, #{actions := Actions} = Ctx, Depth) ->
     case maps:get(Class, Actions, drop) of
         keep ->
             walk(Value, Ctx, Depth);
-        _ ->
-            case textual(Value) of
-                {ok, Text} -> logger_redact_text:replacement(Class, Text, Ctx);
+        hmac ->
+            case textual(Value, Ctx) of
+                {ok, Text} -> pseudonym(Class, Text, Ctx);
                 error -> logger_redact_text:dropped(Class)
-            end
+            end;
+        _Drop ->
+            logger_redact_text:dropped(Class)
     end.
 
-textual(Binary) when is_binary(Binary) ->
+pseudonym(Class, Text, Ctx) ->
+    case logger_redact_text:spend(bytes, byte_size(Text), Ctx) of
+        true -> logger_redact_text:replacement(Class, Text, Ctx);
+        false -> logger_redact_text:dropped(Class)
+    end.
+
+textual(Binary, #{max_scan_bytes := Max}) when is_binary(Binary), byte_size(Binary) =< Max ->
     {ok, Binary};
-textual(Integer) when is_integer(Integer), abs(Integer) < ?MAX_SCANNED_INTEGER ->
+textual(Integer, _Ctx) when is_integer(Integer), abs(Integer) < ?MAX_SCANNED_INTEGER ->
     {ok, integer_to_binary(Integer)};
-textual(Atom) when is_atom(Atom) ->
+textual(Atom, _Ctx) when is_atom(Atom) ->
     {ok, atom_to_binary(Atom)};
-textual(List) when is_list(List) ->
-    characters(List);
-textual(_Term) ->
+textual(List, #{max_scan_bytes := Max}) when is_list(List) ->
+    case prefix(List, Max) of
+        {ok, Text} -> {ok, Text};
+        _CutOrNotText -> error
+    end;
+textual(_Term, _Ctx) ->
     error.
 
 key_action(Key, #{otp := true, otp_summarise := Otp} = Ctx) when is_atom(Key) ->
@@ -239,10 +258,19 @@ key_action(Key, #{otp := true, otp_summarise := Otp} = Ctx) when is_atom(Key) ->
 key_action(Key, Ctx) ->
     key_rule(Key, Ctx).
 
-key_rule(Key, Ctx) when is_atom(Key); is_binary(Key) ->
+%% A key too long to name a field is treated as a secret rather than
+%% normalised, which would cost more than the budget allows.
+key_rule(Key, Ctx) when is_atom(Key) ->
     normalised_rule(logger_redact_policy:normalise_key(Key), Ctx);
+key_rule(Key, Ctx) when is_binary(Key), byte_size(Key) =< ?MAX_KEY_BYTES ->
+    normalised_rule(logger_redact_policy:normalise_key(Key), Ctx);
+key_rule(Key, _Ctx) when is_binary(Key) ->
+    {class, secret};
 key_rule([Char | _] = Key, Ctx) when is_integer(Char) ->
-    normalised_rule(logger_redact_policy:normalise_key(Key), Ctx);
+    case prefix(Key, ?MAX_KEY_BYTES + 1) of
+        {ok, Text} when byte_size(Text) =< ?MAX_KEY_BYTES -> key_rule(Text, Ctx);
+        _LongOrNotText -> {class, secret}
+    end;
 key_rule(_Key, _Ctx) ->
     walk.
 
@@ -359,10 +387,27 @@ joined([_ | Tail] = Walked, #{max_scan_bytes := Max} = Ctx) when Tail =/= [] ->
     case prefix(Walked, Max) of
         {ok, Text} -> unchanged(Walked, Text, Ctx);
         {cut, Text} -> cut(Text, Ctx);
-        error -> Walked
+        error -> integer_text(Walked, Ctx)
     end;
 joined(Walked, _Ctx) ->
     Walked.
+
+%% A list that is not text, such as a charlist ending in an atom, prints its
+%% characters as integers, which still decode to the text.
+integer_text(Walked, #{max_scan_bytes := Max} = Ctx) ->
+    case has_char(Walked) andalso prefix(codes(Walked), Max) of
+        {ok, Text} -> unchanged(Walked, Text, Ctx);
+        {cut, Text} -> cut(Text, Ctx);
+        _NoText -> Walked
+    end.
+
+has_char([Char | _Tail]) when is_integer(Char) -> true;
+has_char([_Term | Tail]) -> has_char(Tail);
+has_char(_Tail) -> false.
+
+codes([Char | Tail]) when is_integer(Char) -> [Char | codes(Tail)];
+codes([_Term | Tail]) -> [$\s | codes(Tail)];
+codes(_Tail) -> [].
 
 flat([Char | Rest], Left) when is_integer(Char), Left > 0 -> flat(Rest, Left - 1);
 flat([], _Left) -> true;
@@ -397,33 +442,36 @@ characters(Chardata) ->
     end.
 
 %% Up to Max bytes of chardata as one binary, without converting more than
-%% that. Detectors are byte-oriented, so invalid UTF-8 is kept and invalid code
-%% points become NUL. Returns error for anything that is not text.
+%% that. Detectors are byte-oriented, so invalid UTF-8 is kept. Invalid code
+%% points are dropped, as a reader of the printed integers would skip them.
+%% Empty and nested lists count against a cell limit, so a deep or shared
+%% structure with little text is bounded too. Returns error for anything that
+%% is not text.
 prefix(Chardata, Max) ->
-    try take([Chardata], Max, []) of
+    try take([Chardata], Max, 4 * Max, []) of
         {Status, Pieces} -> {Status, iolist_to_binary(Pieces)}
     catch
         throw:not_text -> error
     end.
 
--spec take([term()], integer(), iolist()) -> {ok | cut, iolist()}.
-take([], _Left, Acc) ->
+-spec take([term()], integer(), integer(), iolist()) -> {ok | cut, iolist()}.
+take([], _Left, _Cells, Acc) ->
     {ok, Acc};
-take(_Stack, Left, Acc) when Left =< 0 -> {cut, Acc};
-take([[] | Stack], Left, Acc) ->
-    take(Stack, Left, Acc);
-take([[Head | Tail] | Stack], Left, Acc) ->
-    take([Head, Tail | Stack], Left, Acc);
-take([Binary | Stack], Left, Acc) when is_binary(Binary) ->
-    take(Stack, Left - byte_size(Binary), [Acc, Binary]);
-take([Char | Stack], Left, Acc) when is_integer(Char) ->
+take(_Stack, Left, Cells, Acc) when Left =< 0; Cells =< 0 -> {cut, Acc};
+take([[] | Stack], Left, Cells, Acc) ->
+    take(Stack, Left, Cells - 1, Acc);
+take([[Head | Tail] | Stack], Left, Cells, Acc) ->
+    take([Head, Tail | Stack], Left, Cells - 1, Acc);
+take([Binary | Stack], Left, Cells, Acc) when is_binary(Binary) ->
+    take(Stack, Left - byte_size(Binary), Cells, [Acc, Binary]);
+take([Char | Stack], Left, Cells, Acc) when is_integer(Char) ->
     Encoded = codepoint(Char),
-    take(Stack, Left - byte_size(Encoded), [Acc, Encoded]);
-take(_Stack, _Left, _Acc) ->
+    take(Stack, Left - byte_size(Encoded), Cells, [Acc, Encoded]);
+take(_Stack, _Left, _Cells, _Acc) ->
     throw(not_text).
 
 codepoint(Char) when Char >= 0, Char < 16#D800; Char > 16#DFFF, Char =< 16#10FFFF -> <<Char/utf8>>;
-codepoint(_Char) -> <<0>>.
+codepoint(_Char) -> <<>>.
 
 text(Binary, Ctx) ->
     logger_redact_text:scan(Binary, Ctx).
