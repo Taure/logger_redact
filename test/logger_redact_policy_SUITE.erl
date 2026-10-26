@@ -128,7 +128,9 @@ key_class_with_hmac_key_pseudonymises(_Config) ->
     {ok, _} = {ok, binary:decode_hex(Hex)},
     ok = logger_redact:install(hmac(#{max_event_bytes => 20})),
     {{email, <<"[email:t1:", _/binary>>}, {email, ~"[REDACTED:email]"}} =
-        logger_redact:redact({{email, ~"anna@example.se"}, {email, ~"bob@example.se"}}).
+        logger_redact:redact({{email, ~"anna@example.se"}, {email, ~"bob@example.se"}}),
+    ok = logger_redact:install(hmac(#{})),
+    #{email := ~"[REDACTED:email]"} = logger_redact:redact(#{email => binary:copy(~"a", 600)}).
 
 pseudonyms_are_class_scoped_and_stable(_Config) ->
     ok = logger_redact:install(hmac(#{actions => #{device_id => hmac}})),

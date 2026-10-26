@@ -37,6 +37,8 @@
     integer_printed_text_is_scanned/1,
     format_without_args_is_rendered/1,
     oversized_report_keeps_metadata/1,
+    wide_formats_are_not_rendered/1,
+    non_function_report_cb_is_removed/1,
     invalid_code_point_charlist_is_scanned/1,
     cut_does_not_leave_partial_value/1,
     improper_lists_keep_the_event/1,
@@ -76,6 +78,8 @@ all() ->
         integer_printed_text_is_scanned,
         format_without_args_is_rendered,
         oversized_report_keeps_metadata,
+        wide_formats_are_not_rendered,
+        non_function_report_cb_is_removed,
         invalid_code_point_charlist_is_scanned,
         cut_does_not_leave_partial_value,
         improper_lists_keep_the_event,
@@ -327,6 +331,7 @@ integer_printed_text_is_scanned(_Config) ->
     absent(r(appended("anna@example.se", ok)), ~"anna"),
     absent(r("4111111111111111" ++ [ok]), ~"4111111111111111"),
     absent(r("anna" ++ [-1] ++ "@example.se"), ~"example.se"),
+    absent(r(appended("anna" ++ [x], "@example.se")), ~"anna"),
     [~"a", ok] = r([~"a", ok]).
 
 format_without_args_is_rendered(_Config) ->
@@ -366,7 +371,10 @@ floats_are_scanned(_Config) ->
         r(#{card => 4111111111111111.0, ratio => 0.5}).
 
 filter(Msg) ->
-    logger_redact_filter:filter(#{level => error, msg => Msg, meta => #{}}, []).
+    filter(Msg, #{}).
+
+filter(Msg, Meta) ->
+    logger_redact_filter:filter(#{level => error, msg => Msg, meta => Meta}, []).
 
 filter_report(Report) ->
     filter_report(Report, #{}).
@@ -376,6 +384,33 @@ filter_report(Report, Meta) ->
 
 r(Term) ->
     logger_redact:redact(Term).
+
+wide_formats_are_not_rendered(_Config) ->
+    {Micros, Out} = timer:tc(fun() ->
+        {
+            filter({"~50000000~", []}),
+            filter({"~*c", [20000000, $x]}),
+            filter({"~.*f", [2000000, 1.0]}),
+            filter_report(#{event => export, format => ~"~50000000~", args => []})
+        }
+    end),
+    ct:log("~p ms", [Micros div 1000]),
+    true = Micros < 100000,
+    {
+        #{msg := {string, ~"[TRUNCATED]"}},
+        #{msg := {string, ~"[TRUNCATED]"}},
+        #{msg := {string, ~"[TRUNCATED]"}},
+        #{msg := {report, #{format := ~"~50000000~", args := []}}}
+    } = Out,
+    #{msg := {"~10s|~5.2f", ["ab", 1.0]}} = filter({"~10s|~5.2f", ["ab", 1.0]}).
+
+non_function_report_cb_is_removed(_Config) ->
+    #{meta := Meta} = filter_report(#{a => 1}, #{
+        report_cb => {"secret", ~"Bearer opaqueTOKEN123456"}
+    }),
+    false = maps:is_key(report_cb, Meta),
+    #{meta := StringMeta} = filter({string, "x"}, #{report_cb => ~"Bearer opaqueTOKEN123456"}),
+    false = maps:is_key(report_cb, StringMeta).
 
 dag(0) ->
     [];

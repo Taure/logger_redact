@@ -24,7 +24,9 @@ key of the `logger_redact` application environment. Every key is optional.
 Keys are compared after lowercasing ASCII and removing `_`, `-`, spaces and
 `.`, so `password`, `Password`, `"pass-word"` and `<<"Pass Word">>` are the
 same key. Atom, binary and charlist keys are treated alike. A binary or
-charlist key longer than 256 bytes is treated as `secret`.
+charlist key longer than 256 bytes is treated as `secret`. Suffixes match any
+key that ends with them, so `rootp` ends in `otp`; list such keys in
+`allow_keys` to keep their values.
 
 ## What is scanned
 
@@ -37,13 +39,16 @@ the first element of a pair are not scanned.
 A `{Format, Args}` message is rendered with the redacted arguments and the
 result scanned, since text can be split between the format string and the
 arguments. If anything is found, the message becomes `{string, Text}`;
-otherwise it is passed on unchanged. The `format` and `args` of a report, as
-`error_logger` sends, are treated the same way.
+otherwise it is passed on unchanged. The `format` and `args` of an
+`error_logger` report are treated the same way. A format whose field width or
+precision exceeds `max_scan_bytes` is not rendered, and the message is
+replaced.
 
 A `report_cb` in the metadata would run after the filter, so it is run on the
 redacted report in the filter and replaced by its scanned output. A
 `report_cb` that captures variables, crashes or does not return text is
-removed, and the formatter prints the redacted report.
+removed, and the formatter prints the redacted report. The `hmac` action
+pseudonymises values up to 512 bytes; longer values are dropped.
 
 A list that is not text, such as a charlist ending in an atom, is printed
 with its characters as integers, so those characters are scanned as text.

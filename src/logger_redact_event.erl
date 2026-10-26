@@ -10,6 +10,7 @@
 -define(MIN_SCANNED_INTEGER, 1000000000).
 -define(MAX_SCANNED_INTEGER, (1 bsl 128)).
 -define(MAX_KEY_BYTES, 256).
+-define(MAX_PSEUDONYM_BYTES, 512).
 -define(IS_CLASS(Atom), (Atom =:= error orelse Atom =:= exit orelse Atom =:= throw)).
 -define(META_PASSTHROUGH, [
     time, pid, gl, mfa, file, line, domain, report_cb, error_logger, logger_formatter
@@ -33,8 +34,11 @@ is_otp(#{domain := [otp | _]}) -> true;
 is_otp(_Meta) -> false.
 
 %% error_logger reports carry a format and arguments that formatters such as
-%% nova_jsonlogger render themselves, so they are scanned rendered.
-msg({report, #{format := Format, args := Args} = Report}, Ctx) when is_list(Args) ->
+%% nova_jsonlogger render themselves, so they are scanned rendered. Other
+%% reports with these keys are never rendered, so neither are they here.
+msg({report, #{label := {error_logger, _}, format := Format, args := Args} = Report}, Ctx) when
+    is_list(Args)
+->
     case {walk(maps:without([format, args], Report), Ctx, 0), msg({Format, Args}, Ctx)} of
         {#{} = Walked, {string, Text}} -> {report, Walked#{format => "~ts", args => [Text]}};
         {#{} = Walked, {F, A}} -> {report, Walked#{format => F, args => A}};
@@ -64,12 +68,14 @@ format_text(Format, #{max_scan_bytes := Max}) ->
 %% {"~s@~s", [User, Domain]}, so the rendered line is scanned. The event keeps
 %% its format and arguments when nothing is found.
 formatted(Format, Text, Args, Ctx) ->
-    case rendered(Format, Args) of
+    case rendered(Format, Args, Ctx) of
         {ok, Rendered} ->
             case {text(Rendered, Ctx), text(Text, Ctx)} of
                 {Rendered, Text} -> {Format, Args};
                 {Scanned, _} -> {string, Scanned}
             end;
+        oversized ->
+            {string, ?TRUNCATED};
         error ->
             format_only(Format, Text, Args, Ctx)
     end.
@@ -84,13 +90,22 @@ format_only(Format, Text, Args, Ctx) ->
 
 %% A chars_limit would shorten the earlier arguments and keep the later ones,
 %% hiding a join that the formatter prints in full. The arguments are already
-%% bounded by the walk.
-rendered(Format, Args) ->
-    try io_lib:format(Format, Args) of
-        Chars -> characters(Chars)
+%% bounded by the walk, but a field width or precision is not, so a format
+%% that would pad beyond what is scanned is not rendered.
+rendered(Format, Args, #{max_scan_bytes := Max}) ->
+    try io_lib:scan_format(Format, Args) of
+        Directives ->
+            case [D || #{width := W, precision := P} = D <- Directives, wider(W, P, Max)] of
+                [] -> characters(io_lib:build_text(Directives));
+                _Padded -> oversized
+            end
     catch
         _:_ -> error
     end.
+
+wider(Width, _Precision, Max) when is_integer(Width), Width > Max -> true;
+wider(_Width, Precision, Max) when is_integer(Precision), Precision > Max -> true;
+wider(_Width, _Precision, _Max) -> false.
 
 %% A report_cb runs in the formatter, after this filter, and can rebuild
 %% sensitive text from redacted fields, print what its closure captured, or
@@ -103,11 +118,13 @@ report_cb({report, Report}, #{report_cb := Fun} = Meta, Ctx) when is_function(Fu
         true -> Meta;
         false -> rendered_report_cb(Fun, Report, Meta, Ctx)
     end;
+report_cb(_Msg, #{report_cb := Fun} = Meta, _Ctx) when not is_function(Fun) ->
+    maps:remove(report_cb, Meta);
 report_cb(_Msg, Meta, _Ctx) ->
     Meta.
 
 rendered_report_cb(Fun, Report, Meta, Ctx) ->
-    case erlang:fun_info(Fun, env) =:= {env, []} andalso report_text(Fun, Report) of
+    case erlang:fun_info(Fun, env) =:= {env, []} andalso report_text(Fun, Report, Ctx) of
         {ok, Text} ->
             Scanned = text(Text, Ctx),
             Meta#{report_cb := fun(_Report) -> {"~ts", [Scanned]} end};
@@ -115,20 +132,20 @@ rendered_report_cb(Fun, Report, Meta, Ctx) ->
             maps:remove(report_cb, Meta)
     end.
 
-report_text(Fun, Report) when is_function(Fun, 1) ->
+report_text(Fun, Report, Ctx) when is_function(Fun, 1) ->
     try Fun(Report) of
-        {Format, Args} when is_list(Args) -> rendered(Format, Args);
+        {Format, Args} when is_list(Args) -> rendered(Format, Args, Ctx);
         _Other -> error
     catch
         _:_ -> error
     end;
-report_text(Fun, Report) when is_function(Fun, 2) ->
+report_text(Fun, Report, _Ctx) when is_function(Fun, 2) ->
     try Fun(Report, #{depth => unlimited, chars_limit => unlimited, single_line => true}) of
         Chars -> characters(Chars)
     catch
         _:_ -> error
     end;
-report_text(_Fun, _Report) ->
+report_text(_Fun, _Report, _Ctx) ->
     error.
 
 meta(Meta, Policy) ->
@@ -236,14 +253,15 @@ pseudonym(Class, Text, Ctx) ->
         false -> logger_redact_text:dropped(Class)
     end.
 
-textual(Binary, #{max_scan_bytes := Max}) when is_binary(Binary), byte_size(Binary) =< Max ->
+%% Pseudonyms are for identifiers, so a longer value is dropped instead.
+textual(Binary, _Ctx) when is_binary(Binary), byte_size(Binary) =< ?MAX_PSEUDONYM_BYTES ->
     {ok, Binary};
 textual(Integer, _Ctx) when is_integer(Integer), abs(Integer) < ?MAX_SCANNED_INTEGER ->
     {ok, integer_to_binary(Integer)};
 textual(Atom, _Ctx) when is_atom(Atom) ->
     {ok, atom_to_binary(Atom)};
-textual(List, #{max_scan_bytes := Max}) when is_list(List) ->
-    case prefix(List, Max) of
+textual(List, _Ctx) when is_list(List) ->
+    case prefix(List, ?MAX_PSEUDONYM_BYTES) of
         {ok, Text} -> {ok, Text};
         _CutOrNotText -> error
     end;
@@ -393,7 +411,8 @@ joined(Walked, _Ctx) ->
     Walked.
 
 %% A list that is not text, such as a charlist ending in an atom, prints its
-%% characters as integers, which still decode to the text.
+%% characters as integers, which still decode to the text read past the other
+%% elements.
 integer_text(Walked, #{max_scan_bytes := Max} = Ctx) ->
     case has_char(Walked) andalso prefix(codes(Walked), Max) of
         {ok, Text} -> unchanged(Walked, Text, Ctx);
@@ -406,7 +425,7 @@ has_char([_Term | Tail]) -> has_char(Tail);
 has_char(_Tail) -> false.
 
 codes([Char | Tail]) when is_integer(Char) -> [Char | codes(Tail)];
-codes([_Term | Tail]) -> [$\s | codes(Tail)];
+codes([_Term | Tail]) -> codes(Tail);
 codes(_Tail) -> [].
 
 flat([Char | Rest], Left) when is_integer(Char), Left > 0 -> flat(Rest, Left - 1);
