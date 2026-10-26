@@ -20,8 +20,9 @@ load(#{path := Path}) ->
 ```
 
 Configure it as `#{hmac => #{key_provider => {my_vault_key, #{path => ...}}}}`.
-Keys must be at least 32 bytes. A provider that crashes or returns anything
-else is treated as `{error, provider_failed}` or `{error, invalid_return}`.
+Keys must be at least 32 bytes and key IDs binaries, or the load fails with
+`{error, invalid_key}`. A provider that crashes or returns anything else is
+treated as `{error, provider_failed}` or `{error, invalid_return}`.
 
 The key is held in a closure in `persistent_term`, which keeps it out of
 printed terms and crash reports. Code running on the node can still read it.

@@ -5,11 +5,12 @@
 -export([start/2, stop/1]).
 
 start(_Type, _Args) ->
-    case application:get_env(logger_redact, install, true) of
+    Install = application:get_env(logger_redact, install, true),
+    case Install of
         true -> ok = logger_redact:install(policy_env());
         false -> ok
     end,
-    logger_redact_sup:start_link(application:get_env(logger_redact, guard_interval, 1000)).
+    logger_redact_sup:start_link(Install =:= true).
 
 stop(_State) ->
     ok.

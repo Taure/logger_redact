@@ -1,7 +1,18 @@
 # Configuration
 
 The policy is a map, passed to `logger_redact:install/1` or set as the `policy`
-key of the `logger_redact` application environment. Every key is optional.
+key of the `logger_redact` application environment. Every key is optional, and
+an unknown key or action raises.
+
+`deny_keys`, `deny_stems`, `deny_suffixes`, `key_classes`, `allow_keys`,
+`detectors` and `otp_summarise` add to their defaults, so configuring one key
+keeps the built-in rules. A detector configured as `{Module, Opts}` replaces
+the default entry for that module. To start from nothing, name the option in
+`replace`:
+
+```erlang
+#{deny_suffixes => [~"pass"], replace => [deny_suffixes]}
+```
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -18,8 +29,9 @@ key of the `logger_redact` application environment. Every key is optional.
 | `max_depth` | `12` | Nesting depth after which terms are replaced |
 | `max_elements` | `2000` | Elements per list, map or tuple after which the rest is replaced |
 | `max_scan_bytes` | `16384` | Bytes scanned per binary; the rest is replaced |
-| `max_event_bytes` | `65536` | Bytes scanned per event, counting text in a list again when the list is scanned joined; text after that is replaced. The message and the metadata each get this budget |
+| `max_event_bytes` | `65536` | Bytes scanned per event, counting text in a list again when the list is scanned joined; text after that is replaced. The message, the metadata and the `report_cb` output each get this budget |
 | `max_event_terms` | `20000` | List, map and tuple elements walked per event; containers after that are replaced |
+| `replace` | `[]` | Options whose defaults are dropped instead of added to |
 
 Keys are compared after lowercasing ASCII and removing `_`, `-`, spaces and
 `.`, so `password`, `Password`, `"pass-word"` and `<<"Pass Word">>` are the
@@ -63,6 +75,9 @@ In events with domain `[otp]`, the arguments of `{Module, Function, Args}`
 tuples, such as the request in a `gen_server:call` timeout, are replaced but
 keep their count.
 
+Two non-atom map keys that redact to the same text, such as two email
+addresses, become one key, so only one of their values is kept.
+
 ## Actions
 
 | Class | Default | Source |
@@ -102,6 +117,17 @@ scanned.
 `logger_redact_formatter` redacts again before an inner formatter runs, and
 returns a fixed line if that formatter fails. Use it on handlers that ship logs
 off the node.
+
+## Application environment
+
+| Key | Default | Meaning |
+|---|---|---|
+| `policy` | `#{}` | The policy installed when the application starts |
+| `install` | `true` | Install the filter and start the guard when the application starts. With `false`, neither happens until `logger_redact:install/1` is called |
+| `guard_interval` | `1000` | Milliseconds between the guard's checks |
+
+`logger_redact:uninstall/0` stops the guard before removing the filter, so the
+filter stays out until the next install.
 
 ## Elixir
 

@@ -34,5 +34,5 @@ base64(Encoded) ->
         error:_ -> invalid
     end.
 
-key(KeyId, Key) when is_binary(Key) -> {ok, KeyId, Key};
+key(KeyId, Key) when is_binary(KeyId), is_binary(Key) -> {ok, KeyId, Key};
 key(_KeyId, _Invalid) -> {error, invalid}.

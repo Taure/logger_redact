@@ -23,7 +23,11 @@
     formatter_wrapper_redacts/1,
     formatter_wrapper_survives_inner_crash/1,
     formatter_check_config/1,
-    random_canaries_never_survive/1
+    random_canaries_never_survive/1,
+    options_add_to_defaults/1,
+    replace_drops_defaults/1,
+    invalid_options_are_rejected/1,
+    install_without_provider_erases_key/1
 ]).
 
 -define(KEY, binary:copy(~"k", 32)).
@@ -47,7 +51,11 @@ all() ->
         formatter_wrapper_redacts,
         formatter_wrapper_survives_inner_crash,
         formatter_check_config,
-        random_canaries_never_survive
+        random_canaries_never_survive,
+        options_add_to_defaults,
+        replace_drops_defaults,
+        invalid_options_are_rejected,
+        install_without_provider_erases_key
     ].
 
 end_per_testcase(_Case, _Config) ->
@@ -95,7 +103,7 @@ deny_keys_in_every_form(_Config) ->
     ],
     #{} = Codes = logger_redact:redact(#{K => 123456 || K <- Compound}),
     [~"[REDACTED:secret]"] = lists:usort(maps:values(Codes)),
-    ok = logger_redact:install(#{deny_suffixes => []}),
+    ok = logger_redact:install(#{deny_suffixes => [], replace => [deny_suffixes]}),
     #{db_pass := ~"kept"} = logger_redact:redact(#{db_pass => ~"kept"}).
 
 stems_catch_compound_keys(_Config) ->
@@ -289,6 +297,55 @@ to_binary(Chardata) ->
 -spec improper(term(), dynamic()) -> dynamic().
 improper(Head, Tail) ->
     [Head | Tail].
+
+options_add_to_defaults(_Config) ->
+    ok = logger_redact:install(#{
+        deny_keys => [my_field],
+        key_classes => #{customer_mail => email},
+        detectors => [logger_redact_detect_ip]
+    }),
+    #{
+        session := ~"[REDACTED:secret]",
+        sid := ~"[REDACTED:secret]",
+        x_auth := ~"[REDACTED:secret]",
+        my_field := ~"[REDACTED:secret]",
+        customer_mail := ~"[REDACTED:email]",
+        ip := ~"[REDACTED:ip]",
+        note := ~"[REDACTED:email] [REDACTED:ip]"
+    } = logger_redact:redact(#{
+        session => ~"s3ss10n",
+        sid => ~"abc",
+        x_auth => ~"xa",
+        my_field => 1,
+        customer_mail => ~"anna",
+        ip => ~"10.1.2.3",
+        note => ~"anna@example.se 10.1.2.3"
+    }).
+
+replace_drops_defaults(_Config) ->
+    ok = logger_redact:install(#{deny_keys => [my_field], replace => [deny_keys]}),
+    #{my_field := ~"[REDACTED:secret]", sid := ~"abc"} =
+        logger_redact:redact(#{my_field => 1, sid => ~"abc"}),
+    ok = logger_redact:install(#{detectors => [], replace => [detectors]}),
+    ~"anna@example.se" = logger_redact:redact(~"anna@example.se").
+
+invalid_options_are_rejected(_Config) ->
+    {invalid_action, email, mask} = compile_error(#{actions => #{email => mask}}),
+    {unknown_option, deny_key} = compile_error(#{deny_key => [x]}),
+    {unknown_option, max_depth} = compile_error(#{replace => [max_depth]}).
+
+compile_error(Config) ->
+    try logger_redact_policy:compile(Config) of
+        Policy -> {compiled, Policy}
+    catch
+        error:Reason -> Reason
+    end.
+
+install_without_provider_erases_key(_Config) ->
+    ok = logger_redact:install(hmac(#{})),
+    #{email := <<"[email:t1:", _/binary>>} = logger_redact:redact(#{email => ~"anna@example.se"}),
+    ok = logger_redact:install(#{}),
+    #{email := ~"[REDACTED:email]"} = logger_redact:redact(#{email => ~"anna@example.se"}).
 
 hmac(Config) ->
     Config#{hmac => #{key_provider => {lr_test_key, #{key => ?KEY}}}}.

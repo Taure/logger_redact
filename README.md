@@ -6,12 +6,14 @@ logger_redact is a primary filter for OTP `logger` that removes PII and secrets 
 
 It redacts the structured event once, in the logging process, and fails closed: if anything goes wrong it emits a fixed safe event instead of letting OTP pass the original through. It understands OTP's own crash reports, which carry process state, mailboxes, dictionaries and start arguments.
 
+With an HMAC key loaded:
+
 ```erlang
 ?LOG_INFO(#{what => login, email => ~"anna@example.se", password => ~"hunter2"}).
 %% what: login, email: [email:k1:9f2c1a04b7e3d6c58a10], password: [REDACTED:secret]
 
 ?LOG_ERROR("invite to ~s failed", [~"anna@example.se"]).
-%% invite to [REDACTED:email] failed
+%% invite to [email:k1:9f2c1a04b7e3d6c58a10] failed
 
 ?LOG_INFO(#{what => invite_sent, to => logger_redact:classify(email, Address)}).
 ```

@@ -4,7 +4,9 @@ Compiles a policy configuration into the form the walker uses, and holds the
 active policy in `persistent_term`.
 
 Every key is optional. Omitted keys take the defaults listed in the
-[configuration guide](configuration.html).
+[configuration guide](configuration.html). Rule lists, `key_classes`,
+`detectors` and `otp_summarise` add to the defaults; `replace` names the
+options whose defaults are dropped instead.
 """.
 
 -export([compile/1, current/0, store/1, erase/0, normalise_key/1, defaults/0]).
@@ -117,6 +119,9 @@ Every key is optional. Omitted keys take the defaults listed in the
     logger_redact_detect_personnummer,
     logger_redact_detect_phone
 ]).
+-define(EXTENDED, [
+    deny_keys, deny_stems, deny_suffixes, key_classes, allow_keys, detectors, otp_summarise
+]).
 -define(OTP_SUMMARISE, [
     state, last_message, message, queue, postponed, messages, dictionary, log, timeouts, mfargs
 ]).
@@ -138,7 +143,8 @@ Every key is optional. Omitted keys take the defaults listed in the
     max_elements => pos_integer(),
     max_scan_bytes => pos_integer(),
     max_event_bytes => pos_integer(),
-    max_event_terms => pos_integer()
+    max_event_terms => pos_integer(),
+    replace => [atom()]
 }.
 -type policy() :: #{
     keys := #{binary() => {class, class()} | allow},
@@ -160,7 +166,7 @@ Every key is optional. Omitted keys take the defaults listed in the
     otp := boolean()
 }.
 
--doc "The default configuration, as a map that can be adjusted and passed to `compile/1`.".
+-doc "The default configuration. Options passed to `compile/1` add to these unless named in `replace`.".
 -spec defaults() -> config().
 defaults() ->
     #{
@@ -195,7 +201,7 @@ compile(Config) when is_map(Config) ->
         otp_summarise := OtpSummarise,
         hmac := Hmac,
         match_limit := MatchLimit
-    } = Merged = maps:merge(defaults(), Config),
+    } = Merged = configured(Config),
     Keys = maps:merge(
         #{N => {class, Class} || K := Class <- KeyClasses, N <- [normalise_key(K)], is_binary(N)},
         #{N => {class, secret} || K <- DenyKeys, N <- [normalise_key(K)], is_binary(N)}
@@ -210,7 +216,7 @@ compile(Config) when is_map(Config) ->
             N
          || S <- DenySuffixes, N <- [normalise_key(S)], is_binary(N), N =/= <<>>
         ]),
-        actions => maps:merge(?ACTIONS, Actions),
+        actions => actions(maps:merge(?ACTIONS, Actions)),
         detectors => Compiled,
         prefilter => prefilter(Compiled),
         otp_summarise => maps:from_keys(OtpSummarise, true),
@@ -261,7 +267,7 @@ erase() ->
     _ = persistent_term:erase(?PERSISTENT_KEY),
     ok.
 
--doc "Lowercases ASCII and drops `_` and `-`. Returns `undefined` for keys that are not text.".
+-doc "Lowercases ASCII and drops `_`, `-`, spaces and `.`. Returns `undefined` for keys that are not text.".
 -spec normalise_key(term()) -> binary() | undefined.
 normalise_key(Key) when is_atom(Key) ->
     normalise_key(atom_to_binary(Key));
@@ -282,6 +288,57 @@ fold(C) -> C.
 
 stems([]) -> none;
 stems(Stems) -> binary:compile_pattern(Stems).
+
+%% Configuring one key must not drop the built-in rules, which would weaken
+%% redaction without any sign of it.
+configured(Config) ->
+    Replace = replaced(maps:get(replace, Config, [])),
+    Defaults = defaults(),
+    maps:merge(
+        Defaults,
+        #{
+            Key => combined(Key, default(Key, Defaults), Value, Replace)
+         || Key := Value <- maps:remove(replace, Config)
+        }
+    ).
+
+replaced(Replace) when is_list(Replace) ->
+    [option(Key, ?EXTENDED) || Key <- Replace].
+
+default(Key, Defaults) ->
+    case Defaults of
+        #{Key := Default} -> Default;
+        #{} -> error({unknown_option, Key})
+    end.
+
+option(Key, Options) ->
+    case lists:member(Key, Options) of
+        true -> Key;
+        false -> error({unknown_option, Key})
+    end.
+
+combined(Key, Default, Value, Replace) ->
+    case lists:member(Key, ?EXTENDED) andalso not lists:member(Key, Replace) of
+        true -> extended(Key, Default, Value);
+        false -> Value
+    end.
+
+extended(key_classes, Default, Value) when is_map(Default), is_map(Value) ->
+    maps:merge(Default, Value);
+extended(detectors, Default, Value) when is_list(Default), is_list(Value) ->
+    Configured = [detector_module(D) || D <- Value],
+    [D || D <- Default, not lists:member(detector_module(D), Configured)] ++ Value;
+extended(_Key, Default, Value) when is_list(Default), is_list(Value) ->
+    Default ++ Value.
+
+detector_module({Module, _Opts}) -> Module;
+detector_module(Module) -> Module.
+
+actions(Actions) ->
+    #{Class => action(Class, Action) || Class := Action <- Actions}.
+
+action(_Class, Action) when Action =:= drop; Action =:= hmac; Action =:= keep -> Action;
+action(Class, Action) -> error({invalid_action, Class, Action}).
 
 detector({Module, Opts}, MatchLimit) when is_atom(Module), is_map(Opts) ->
     State = Module:init(maps:merge(#{match_limit => MatchLimit}, Opts)),

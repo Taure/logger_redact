@@ -73,7 +73,7 @@ replacement(Class, Value, #{actions := Actions, hmac_bytes := Bytes}) ->
                 {ok, Pseudonym} -> iolist_to_binary([$[, atom_to_binary(Class), $:, Pseudonym, $]]);
                 error -> dropped(Class)
             end;
-        drop ->
+        _Drop ->
             dropped(Class)
     end.
 

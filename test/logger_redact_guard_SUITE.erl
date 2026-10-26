@@ -12,8 +12,12 @@
     guard_restores_after_prepend/1,
     guard_restores_after_removal/1,
     guard_restores_after_otp_removes_filter/1,
-    sys_config_filter_uses_default_policy/1
+    sys_config_filter_uses_default_policy/1,
+    uninstall_is_not_undone_by_guard/1,
+    install_false_leaves_filter_out/1
 ]).
+
+-define(GUARD_CHECKS, 200).
 
 all() ->
     [
@@ -21,11 +25,16 @@ all() ->
         guard_restores_after_prepend,
         guard_restores_after_removal,
         guard_restores_after_otp_removes_filter,
-        sys_config_filter_uses_default_policy
+        sys_config_filter_uses_default_policy,
+        uninstall_is_not_undone_by_guard,
+        install_false_leaves_filter_out
     ].
 
 init_per_testcase(sys_config_filter_uses_default_policy, Config) ->
     Config;
+init_per_testcase(install_false_leaves_filter_out, Config) ->
+    application:set_env(logger_redact, install, false),
+    init_per_testcase(started, Config);
 init_per_testcase(_Case, Config) ->
     application:set_env(logger_redact, guard_interval, 50),
     {ok, _} = application:ensure_all_started(logger_redact),
@@ -35,6 +44,7 @@ end_per_testcase(_Case, _Config) ->
     _ = application:stop(logger_redact),
     _ = logger:remove_primary_filter(other),
     application:unset_env(logger_redact, guard_interval),
+    application:unset_env(logger_redact, install),
     logger_redact:uninstall().
 
 passthrough(_Event, _Arg) -> ignore.
@@ -73,6 +83,27 @@ sys_config_filter_uses_default_policy(_Config) ->
     after
         lr_capture_h:stop()
     end.
+
+uninstall_is_not_undone_by_guard(_Config) ->
+    ok = logger_redact:uninstall(),
+    undefined = whereis(logger_redact_guard),
+    receive
+    after ?GUARD_CHECKS -> ok
+    end,
+    {error, not_installed} = logger_redact:assert_installed(),
+    ok = logger_redact:install(),
+    true = is_pid(whereis(logger_redact_guard)),
+    ok = logger:remove_primary_filter(logger_redact),
+    ok = await_installed(40).
+
+install_false_leaves_filter_out(_Config) ->
+    undefined = whereis(logger_redact_guard),
+    receive
+    after ?GUARD_CHECKS -> ok
+    end,
+    {error, not_installed} = logger_redact:assert_installed(),
+    ok = logger_redact:install(),
+    true = is_pid(whereis(logger_redact_guard)).
 
 await_installed(0) ->
     {error, timeout};

@@ -39,14 +39,19 @@ install() ->
 -doc """
 Compiles `Config`, loads the HMAC key if a provider is configured, and places
 the filter first among the primary filters. If the key cannot be loaded the
-filter is still installed and `hmac` classes are dropped.
+filter is still installed and `hmac` classes are dropped. A key from an earlier
+install is erased when `Config` names no provider. If the application is
+running, its guard is started.
 """.
 -spec install(logger_redact_policy:config()) -> ok | {error, term()}.
 install(Config) ->
     Policy = logger_redact_policy:compile(Config),
     load_key(maps:get(hmac, Config, #{})),
     logger_redact_policy:store(Policy),
-    place().
+    case place() of
+        ok -> logger_redact_sup:start_guard();
+        Error -> Error
+    end.
 
 -doc """
 Places the filter first in the primary filter list, keeping the stored policy.
@@ -60,9 +65,10 @@ place() ->
     Others = [Filter || {Id, _} = Filter <- Filters, Id =/= ?FILTER_ID],
     logger:update_primary_config(#{filters => [Ours | Others]}).
 
--doc "Removes the filter, the policy and the HMAC key.".
+-doc "Stops the guard and removes the filter, the policy and the HMAC key.".
 -spec uninstall() -> ok.
 uninstall() ->
+    ok = logger_redact_sup:stop_guard(),
     _ = logger:remove_primary_filter(?FILTER_ID),
     ok = logger_redact_policy:erase(),
     logger_redact_key:erase().
@@ -158,7 +164,7 @@ load_key(#{key_provider := Provider}) ->
             ?LOG_WARNING(#{what => logger_redact_key_unavailable, reason => key_error(Reason)})
     end;
 load_key(_Hmac) ->
-    ok.
+    logger_redact_key:erase().
 
 %% A provider's error can carry the key it rejected.
 key_error(Reason) when is_atom(Reason) -> Reason;

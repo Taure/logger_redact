@@ -11,6 +11,12 @@
 -define(MAX_SCANNED_INTEGER, (1 bsl 128)).
 -define(MAX_KEY_BYTES, 256).
 -define(MAX_PSEUDONYM_BYTES, 512).
+-define(IS_LOCATION(Location),
+    (Location =:= [] orelse
+        (is_tuple(hd(Location)) andalso tuple_size(hd(Location)) =:= 2 andalso
+            (element(1, hd(Location)) =:= file orelse element(1, hd(Location)) =:= line orelse
+                element(1, hd(Location)) =:= error_info)))
+).
 -define(IS_CLASS(Atom), (Atom =:= error orelse Atom =:= exit orelse Atom =:= throw)).
 -define(META_PASSTHROUGH, [
     time, pid, gl, mfa, file, line, domain, report_cb, error_logger, logger_formatter
@@ -124,13 +130,16 @@ report_cb(_Msg, Meta, _Ctx) ->
     Meta.
 
 rendered_report_cb(Fun, Report, Meta, Ctx) ->
-    case erlang:fun_info(Fun, env) =:= {env, []} andalso report_text(Fun, Report, Ctx) of
-        {ok, Text} ->
-            Scanned = text(Text, Ctx),
-            Meta#{report_cb := fun(_Report) -> {"~ts", [Scanned]} end};
-        _Unsafe ->
-            maps:remove(report_cb, Meta)
+    case erlang:fun_info(Fun, env) of
+        {env, []} -> rendered_report(report_text(Fun, Report, Ctx), Meta, Ctx);
+        {env, _Captured} -> maps:remove(report_cb, Meta)
     end.
+
+rendered_report({ok, Text}, Meta, Ctx) ->
+    Scanned = text(Text, Ctx),
+    Meta#{report_cb := fun(_Report) -> {"~ts", [Scanned]} end};
+rendered_report(_Failed, Meta, _Ctx) ->
+    maps:remove(report_cb, Meta).
 
 report_text(Fun, Report, Ctx) when is_function(Fun, 1) ->
     try Fun(Report) of
@@ -174,7 +183,7 @@ walk(List, Ctx, Depth) when is_list(List) ->
         false -> list(List, Ctx, Depth)
     end;
 walk({Module, Function, Args, Location}, #{max_elements := Max} = Ctx, Depth) when
-    is_atom(Module), is_atom(Function), is_list(Args), is_list(Location)
+    is_atom(Module), is_atom(Function), is_list(Args), is_list(Location), ?IS_LOCATION(Location)
 ->
     {Module, Function, bounded_length(Args, Max, 0), walk(Location, Ctx, Depth + 1)};
 walk({Module, Function, Args}, #{otp := true} = Ctx, _Depth) when
@@ -414,11 +423,14 @@ joined(Walked, _Ctx) ->
 %% characters as integers, which still decode to the text read past the other
 %% elements.
 integer_text(Walked, #{max_scan_bytes := Max} = Ctx) ->
-    case has_char(Walked) andalso prefix(codes(Walked), Max) of
-        {ok, Text} -> unchanged(Walked, Text, Ctx);
-        {cut, Text} -> cut(Text, Ctx);
-        _NoText -> Walked
+    case has_char(Walked) of
+        true -> codes_text(Walked, prefix(codes(Walked), Max), Ctx);
+        false -> Walked
     end.
+
+codes_text(Walked, {ok, Text}, Ctx) -> unchanged(Walked, Text, Ctx);
+codes_text(_Walked, {cut, Text}, Ctx) -> cut(Text, Ctx);
+codes_text(Walked, error, _Ctx) -> Walked.
 
 has_char([Char | _Tail]) when is_integer(Char) -> true;
 has_char([_Term | Tail]) -> has_char(Tail);

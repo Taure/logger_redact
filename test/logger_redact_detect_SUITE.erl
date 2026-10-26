@@ -75,7 +75,10 @@ jwt(_Config) ->
 bearer_keeps_scheme(_Config) ->
     ~"Authorization: Bearer [REDACTED:credential]" = r(~"Authorization: Bearer abc.def-123_456"),
     ~"basic [REDACTED:credential]" = r(~"basic dXNlcjpwYXNzd29yZA=="),
-    ~"bearer short" = r(~"bearer short").
+    ~"bearer short" = r(~"bearer short"),
+    ~"basic configuration loaded" = r(~"basic configuration loaded"),
+    ~"Basic Configuration loaded" = r(~"Basic Configuration loaded"),
+    ~"bearer [REDACTED:credential]" = r(~"bearer opaqueTOKENabcdef").
 
 pem_block(_Config) ->
     Pem = ~"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----",

@@ -38,6 +38,8 @@
     format_without_args_is_rendered/1,
     oversized_report_keeps_metadata/1,
     wide_formats_are_not_rendered/1,
+    node_names_are_kept/1,
+    only_stack_frames_lose_arguments/1,
     non_function_report_cb_is_removed/1,
     invalid_code_point_charlist_is_scanned/1,
     cut_does_not_leave_partial_value/1,
@@ -79,6 +81,8 @@ all() ->
         format_without_args_is_rendered,
         oversized_report_keeps_metadata,
         wide_formats_are_not_rendered,
+        node_names_are_kept,
+        only_stack_frames_lose_arguments,
         non_function_report_cb_is_removed,
         invalid_code_point_charlist_is_scanned,
         cut_does_not_leave_partial_value,
@@ -125,7 +129,7 @@ format_string_with_bad_args_is_not_passed_on(_Config) ->
     ~"to [REDACTED:email] ~p ~p" = Out.
 
 four_tuple_location_is_walked(_Config) ->
-    {creds, oauth, 0, Location} =
+    {creds, oauth, [], Location} =
         r({creds, oauth, [], [{password, ~"hunter2"}, ~"anna@example.se"]}),
     absent(term_to_binary(Location), ~"hunter2"),
     absent(term_to_binary(Location), ~"anna"),
@@ -403,6 +407,25 @@ wide_formats_are_not_rendered(_Config) ->
         #{msg := {report, #{format := ~"~50000000~", args := []}}}
     } = Out,
     #{msg := {"~10s|~5.2f", ["ab", 1.0]}} = filter({"~10s|~5.2f", ["ab", 1.0]}).
+
+node_names_are_kept(_Config) ->
+    _ = os:cmd("epmd -daemon"),
+    case net_kernel:start('lr@host.example.com', #{name_domain => longnames}) of
+        {ok, _Pid} ->
+            try
+                true = node() =:= r(node()),
+                ~"[REDACTED:email]" = r('app@host.example.com')
+            after
+                net_kernel:stop()
+            end;
+        {error, Reason} ->
+            {skip, {no_distribution, Reason}}
+    end.
+
+only_stack_frames_lose_arguments(_Config) ->
+    {user, created, [a, b], [c]} = r({user, created, [a, b], [c]}),
+    {m, f, 1, []} = r({m, f, [~"hunter2"], []}),
+    {m, f, 1, [{error_info, #{}}]} = r({m, f, [~"hunter2"], [{error_info, #{}}]}).
 
 non_function_report_cb_is_removed(_Config) ->
     #{meta := Meta} = filter_report(#{a => 1}, #{
