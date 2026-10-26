@@ -45,6 +45,17 @@ Every key is optional. Omitted keys take the defaults listed in the
     pin_code,
     dsn
 ]).
+-define(DENY_SUFFIXES, [
+    ~"pass",
+    ~"pwd",
+    ~"passwd",
+    ~"pin",
+    ~"cookie",
+    ~"credential",
+    ~"credentials",
+    ~"dsn",
+    ~"sessionid"
+]).
 -define(DENY_STEMS, [~"passw", ~"secret", ~"token", ~"apikey", ~"privatekey", ~"authoriz"]).
 -define(KEY_CLASSES, #{
     email => email,
@@ -101,6 +112,7 @@ Every key is optional. Omitted keys take the defaults listed in the
 -type config() :: #{
     deny_keys => [atom() | binary() | string()],
     deny_stems => [atom() | binary() | string()],
+    deny_suffixes => [atom() | binary() | string()],
     key_classes => #{atom() | binary() | string() => class()},
     allow_keys => [atom() | binary() | string()],
     actions => #{class() => action()},
@@ -117,6 +129,7 @@ Every key is optional. Omitted keys take the defaults listed in the
 -type policy() :: #{
     keys := #{binary() => {class, class()} | allow},
     stems := binary:cp() | none,
+    suffixes := binary:cp() | none,
     actions := #{class() => action()},
     detectors := [
         #{module := module(), state := term(), class := class(), keywords := binary:cp() | all}
@@ -139,6 +152,7 @@ defaults() ->
     #{
         deny_keys => ?DENY_KEYS,
         deny_stems => ?DENY_STEMS,
+        deny_suffixes => ?DENY_SUFFIXES,
         key_classes => ?KEY_CLASSES,
         allow_keys => [],
         actions => ?ACTIONS,
@@ -149,8 +163,8 @@ defaults() ->
         max_depth => 12,
         max_elements => 2000,
         max_scan_bytes => 16384,
-        max_event_bytes => 262144,
-        max_event_terms => 100000
+        max_event_bytes => 65536,
+        max_event_terms => 20000
     }.
 
 -doc "Compiles a configuration. Raises on invalid input, so call it before installing.".
@@ -159,6 +173,7 @@ compile(Config) when is_map(Config) ->
     #{
         deny_keys := DenyKeys,
         deny_stems := DenyStems,
+        deny_suffixes := DenySuffixes,
         key_classes := KeyClasses,
         allow_keys := AllowKeys,
         actions := Actions,
@@ -177,6 +192,10 @@ compile(Config) when is_map(Config) ->
             Keys, #{N => allow || K <- AllowKeys, N <- [normalise_key(K)], is_binary(N)}
         ),
         stems => stems([N || S <- DenyStems, N <- [normalise_key(S)], is_binary(N)]),
+        suffixes => stems([
+            N
+         || S <- DenySuffixes, N <- [normalise_key(S)], is_binary(N), N =/= <<>>
+        ]),
         actions => maps:merge(?ACTIONS, Actions),
         detectors => Compiled,
         prefilter => prefilter(Compiled),

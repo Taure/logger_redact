@@ -8,6 +8,7 @@
 -define(REDACTED, ~"[REDACTED]").
 -define(TRUNCATED, ~"[TRUNCATED]").
 -define(MIN_SCANNED_INTEGER, 1000000000).
+-define(MAX_SCANNED_INTEGER, (1 bsl 128)).
 -define(IS_CLASS(Atom), (Atom =:= error orelse Atom =:= exit orelse Atom =:= throw)).
 -define(META_PASSTHROUGH, [
     time, pid, gl, mfa, file, line, domain, report_cb, error_logger, logger_formatter
@@ -16,7 +17,9 @@
 -spec redact(logger:log_event(), logger_redact_policy:policy()) -> logger:log_event().
 redact(#{msg := Msg, meta := Meta} = Event, Policy) ->
     Ctx = budgeted(Policy#{otp := is_otp(Meta)}),
-    Event#{msg := msg(Msg, Ctx), meta := meta(Meta, Ctx#{otp := false})}.
+    Redacted = msg(Msg, Ctx),
+    RedactedMeta = meta(Meta, budgeted(Policy#{otp := false})),
+    Event#{msg := Redacted, meta := report_cb(Redacted, RedactedMeta, Ctx)}.
 
 -spec term(term(), logger_redact_policy:policy()) -> term().
 term(Term, Policy) ->
@@ -33,37 +36,92 @@ msg({report, Report}, Ctx) ->
 msg({string, String}, Ctx) ->
     {string, chardata(String, Ctx)};
 msg({Format, Args}, Ctx) when is_list(Args) ->
-    Redacted = [walk(Arg, Ctx, 1) || Arg <- Args],
-    case format_text(Format) of
-        {ok, Text} ->
-            case text(Text, Ctx) of
-                Text -> {Format, Redacted};
-                RedactedFormat -> {string, formatted(Format, Redacted, RedactedFormat, Ctx)}
+    Redacted = elements(Args, Ctx, 1, 0),
+    case format_text(Format, Ctx) of
+        {ok, Text} -> formatted(Format, Text, Redacted, Ctx);
+        {cut, Text} -> {string, cut(Text, Ctx)};
+        error -> {string, ?REDACTED}
+    end.
+
+format_text(Format, _Ctx) when is_atom(Format) ->
+    {ok, atom_to_binary(Format)};
+format_text(Format, #{max_scan_bytes := Max}) ->
+    prefix(Format, Max).
+
+%% Text can be split between the format string and its arguments, as in
+%% {"~s@~s", [User, Domain]}, so the rendered line is scanned. The event keeps
+%% its format and arguments when nothing is found.
+formatted(Format, Text, [], Ctx) ->
+    format_only(Format, Text, [], Ctx);
+formatted(Format, Text, Args, Ctx) ->
+    case rendered(Format, Args, Ctx) of
+        {ok, Rendered} ->
+            case {text(Rendered, Ctx), text(Text, Ctx)} of
+                {Rendered, Text} -> {Format, Args};
+                {Scanned, _} -> {string, Scanned}
             end;
         error ->
-            {string, ?REDACTED}
+            format_only(Format, Text, Args, Ctx)
     end.
 
-format_text(Format) when is_atom(Format) ->
-    {ok, atom_to_binary(Format)};
-format_text(Format) ->
-    case characters(Format) of
-        {ok, Text} -> {ok, Text};
-        error -> error
+%% Formatters print the raw format string when the arguments do not match it,
+%% so a format string with sensitive text is never passed on.
+format_only(Format, Text, Args, Ctx) ->
+    case text(Text, Ctx) of
+        Text -> {Format, Args};
+        RedactedFormat -> {string, RedactedFormat}
     end.
 
-%% A format string that itself holds sensitive text cannot be passed on, since
-%% formatters print the raw format when the arguments do not match it.
-formatted(Format, Args, RedactedFormat, #{max_scan_bytes := Max} = Ctx) ->
+rendered(Format, Args, #{max_scan_bytes := Max}) ->
     try io_lib:format(Format, Args, [{chars_limit, Max}]) of
+        Chars -> characters(Chars)
+    catch
+        _:_ -> error
+    end.
+
+%% A report_cb runs in the formatter, after this filter, and can rebuild
+%% sensitive text from redacted fields or print what its closure captured.
+%% It is kept only if it captures nothing and its output scans clean;
+%% otherwise the formatter falls back to printing the redacted report.
+report_cb({report, Report}, #{report_cb := Fun} = Meta, Ctx) when is_function(Fun) ->
+    case erlang:fun_info(Fun, env) =:= {env, []} andalso report_text(Fun, Report, Ctx) of
+        {ok, Text} ->
+            case text(Text, Ctx) of
+                Text -> Meta;
+                _Redacted -> maps:remove(report_cb, Meta)
+            end;
+        crashed ->
+            Meta;
+        _Unsafe ->
+            maps:remove(report_cb, Meta)
+    end;
+report_cb(_Msg, Meta, _Ctx) ->
+    Meta.
+
+report_text(Fun, Report, Ctx) when is_function(Fun, 1) ->
+    try Fun(Report) of
+        {Format, Args} when is_list(Args) ->
+            case rendered(Format, Args, Ctx) of
+                {ok, Text} -> {ok, Text};
+                error -> crashed
+            end;
+        _Other ->
+            crashed
+    catch
+        _:_ -> crashed
+    end;
+report_text(Fun, Report, #{max_scan_bytes := Max}) when is_function(Fun, 2) ->
+    try Fun(Report, #{depth => unlimited, chars_limit => Max, single_line => false}) of
         Chars ->
             case characters(Chars) of
-                {ok, Text} -> text(Text, Ctx);
-                error -> RedactedFormat
+                {ok, Text} -> {ok, Text};
+                error -> crashed
             end
     catch
-        _:_ -> RedactedFormat
-    end.
+        _:_ -> crashed
+    end;
+report_text(_Fun, _Report, _Ctx) ->
+    unsafe.
 
 meta(Meta, Policy) ->
     #{K => meta_value(K, V, Policy) || K := V <- Meta}.
@@ -85,24 +143,19 @@ walk(Map, Ctx, Depth) when is_map(Map) ->
         true -> #{key(K, Ctx, Depth + 1) => pair(K, V, Ctx, Depth + 1) || K := V <- Map};
         false -> ?TRUNCATED
     end;
-walk(List, #{max_elements := Max} = Ctx, Depth) when is_list(List) ->
-    case flat(List) of
-        true ->
-            charlist(List, Ctx, Depth);
-        false ->
-            case logger_redact_text:spend(terms, bounded_length(List, Max, 0), Ctx) of
-                true -> joined(elements(List, Ctx, Depth + 1, 0), Ctx);
-                false -> ?TRUNCATED
-            end
+walk(List, Ctx, Depth) when is_list(List) ->
+    case logger_redact_text:spent(Ctx) of
+        true -> ?TRUNCATED;
+        false -> list(List, Ctx, Depth)
     end;
-walk({Module, Function, Args, Location}, Ctx, Depth) when
+walk({Module, Function, Args, Location}, #{max_elements := Max} = Ctx, Depth) when
     is_atom(Module), is_atom(Function), is_list(Args), is_list(Location)
 ->
-    {Module, Function, length(Args), walk(Location, Ctx, Depth + 1)};
+    {Module, Function, bounded_length(Args, Max, 0), walk(Location, Ctx, Depth + 1)};
 walk({Module, Function, Args}, #{otp := true} = Ctx, _Depth) when
     is_atom(Module), is_atom(Function), is_list(Args), not ?IS_CLASS(Module)
 ->
-    {Module, Function, [argument(Arg, Ctx) || Arg <- Args]};
+    {Module, Function, arguments(Args, Ctx)};
 walk(Tuple, #{max_elements := Max}, _Depth) when is_tuple(Tuple), tuple_size(Tuple) > Max ->
     summarise(Tuple);
 walk(Tuple, Ctx, Depth) when is_tuple(Tuple) ->
@@ -114,8 +167,12 @@ walk(Binary, Ctx, _Depth) when is_binary(Binary) ->
     text(Binary, Ctx);
 walk(Bitstring, _Ctx, _Depth) when is_bitstring(Bitstring) ->
     ?REDACTED;
+walk(Integer, _Ctx, _Depth) when is_integer(Integer), abs(Integer) >= ?MAX_SCANNED_INTEGER ->
+    ~"[REDACTED integer]";
 walk(Integer, Ctx, _Depth) when is_integer(Integer), abs(Integer) >= ?MIN_SCANNED_INTEGER ->
     unchanged(Integer, integer_to_binary(Integer), Ctx);
+walk(Float, Ctx, _Depth) when is_float(Float), abs(Float) >= ?MIN_SCANNED_INTEGER ->
+    unchanged(Float, float_to_binary(Float, [short]), Ctx);
 walk(Atom, Ctx, _Depth) when is_atom(Atom) ->
     atom(Atom, Ctx);
 walk(Term, _Ctx, _Depth) ->
@@ -123,6 +180,10 @@ walk(Term, _Ctx, _Depth) ->
 
 %% Call arguments in OTP reasons such as {timeout, {gen_server, call, Args}}
 %% keep their arity, which proc_lib prints as M:F/N.
+arguments([Arg | Args], Ctx) -> [argument(Arg, Ctx) | arguments(Args, Ctx)];
+arguments([], _Ctx) -> [];
+arguments(Tail, _Ctx) -> marker(Tail).
+
 argument(Atom, Ctx) when is_atom(Atom) -> atom(Atom, Ctx);
 argument(Term, _Ctx) -> marker(Term).
 
@@ -132,7 +193,8 @@ tuple(Tuple, Ctx, Depth) ->
     list_to_tuple([walk(E, Ctx, Depth + 1) || E <- tuple_to_list(Tuple)]).
 
 %% Atom keys name fields rather than hold values, and scanning every one would
-%% double the cost of a typical report.
+%% double the cost of a typical report. The same holds for the first element
+%% of a pair.
 key(Key, _Ctx, _Depth) when is_atom(Key) -> Key;
 key(Key, Ctx, Depth) -> walk(Key, Ctx, Depth).
 
@@ -160,7 +222,7 @@ classified(Class, Value, #{actions := Actions} = Ctx, Depth) ->
 
 textual(Binary) when is_binary(Binary) ->
     {ok, Binary};
-textual(Integer) when is_integer(Integer) ->
+textual(Integer) when is_integer(Integer), abs(Integer) < ?MAX_SCANNED_INTEGER ->
     {ok, integer_to_binary(Integer)};
 textual(Atom) when is_atom(Atom) ->
     {ok, atom_to_binary(Atom)};
@@ -186,15 +248,24 @@ key_rule(_Key, _Ctx) ->
 
 normalised_rule(undefined, _Ctx) ->
     walk;
-normalised_rule(Key, #{keys := Keys, stems := Stems}) ->
+normalised_rule(Key, #{keys := Keys, stems := Stems, suffixes := Suffixes}) ->
     case Keys of
         #{Key := Rule} -> Rule;
-        #{} when Stems =/= none -> stem_rule(binary:match(Key, Stems));
-        #{} -> walk
+        #{} when Stems =/= none -> stem_rule(binary:match(Key, Stems), Key, Suffixes);
+        #{} -> suffix_rule(Key, Suffixes)
     end.
 
-stem_rule(nomatch) -> walk;
-stem_rule(_Match) -> {class, secret}.
+stem_rule(nomatch, Key, Suffixes) -> suffix_rule(Key, Suffixes);
+stem_rule(_Match, _Key, _Suffixes) -> {class, secret}.
+
+suffix_rule(_Key, none) ->
+    walk;
+suffix_rule(Key, Suffixes) ->
+    Size = byte_size(Key),
+    case [Pos || {Pos, Length} <- binary:matches(Key, Suffixes), Pos + Length =:= Size] of
+        [] -> walk;
+        _Suffix -> {class, secret}
+    end.
 
 elements([], _Ctx, _Depth, _Count) ->
     [];
@@ -231,33 +302,72 @@ marker(List) when is_list(List) ->
 marker(_Term) ->
     ?REDACTED.
 
-chardata(String, Ctx) ->
-    case characters(String) of
+chardata(String, #{max_scan_bytes := Max} = Ctx) ->
+    case prefix(String, Max) of
         {ok, Text} -> unchanged(String, Text, Ctx);
+        {cut, Text} -> cut(Text, Ctx);
         error -> ?REDACTED
     end.
 
-charlist(List, Ctx, Depth) ->
-    case characters(List) of
-        {ok, Text} -> unchanged(List, Text, Ctx);
-        error -> elements(List, Ctx, Depth + 1, 0)
+list(List, #{max_elements := MaxElements, max_scan_bytes := Max} = Ctx, Depth) ->
+    case flat(List, Max) of
+        true ->
+            charlist(List, Ctx, Depth);
+        long ->
+            long_charlist(List, Ctx, Depth);
+        false ->
+            case logger_redact_text:spend(terms, bounded_length(List, MaxElements, 0), Ctx) of
+                true -> joined(elements(List, Ctx, Depth + 1, 0), Ctx);
+                false -> ?TRUNCATED
+            end
     end.
 
-%% Text split across list elements, such as [~"Bearer ", Token], is only found
+%% A charlist with an invalid code point is printed as integers, which still
+%% decode to the text, so its valid characters are scanned too.
+charlist(List, #{max_scan_bytes := Max} = Ctx, Depth) ->
+    case characters(List) of
+        {ok, Text} ->
+            unchanged(List, Text, Ctx);
+        error ->
+            case prefix(List, Max) of
+                {ok, Text} -> invalid_charlist(List, Text, Ctx, Depth);
+                {cut, Text} -> cut(Text, Ctx);
+                error -> elements(List, Ctx, Depth + 1, 0)
+            end
+    end.
+
+invalid_charlist(List, Text, Ctx, Depth) ->
+    case text(Text, Ctx) of
+        Text -> elements(List, Ctx, Depth + 1, 0);
+        Redacted -> Redacted
+    end.
+
+long_charlist(List, #{max_scan_bytes := Max} = Ctx, Depth) ->
+    case prefix(List, Max) of
+        {cut, Text} -> cut(Text, Ctx);
+        _Short -> charlist(List, Ctx, Depth)
+    end.
+
+cut(Text, Ctx) ->
+    <<(text(Text, Ctx))/binary, (?TRUNCATED)/binary>>.
+
+%% Text split across list elements, such as [~"Bearer " | Token], is only found
 %% when the elements are scanned joined. Each element is scanned on its own
 %% first, so a match that the join would hide is still caught, and so the
 %% joined text is built from values already cut down by the budget.
-joined([_, _ | _] = Walked, Ctx) ->
-    case characters(Walked) of
+joined([_ | Tail] = Walked, #{max_scan_bytes := Max} = Ctx) when Tail =/= [] ->
+    case prefix(Walked, Max) of
         {ok, Text} -> unchanged(Walked, Text, Ctx);
+        {cut, Text} -> cut(Text, Ctx);
         error -> Walked
     end;
 joined(Walked, _Ctx) ->
     Walked.
 
-flat([Char | Rest]) when is_integer(Char) -> flat(Rest);
-flat([]) -> true;
-flat(_List) -> false.
+flat([Char | Rest], Left) when is_integer(Char), Left > 0 -> flat(Rest, Left - 1);
+flat([], _Left) -> true;
+flat([Char | _], 0) when is_integer(Char) -> long;
+flat(_List, _Left) -> false.
 
 %% Node names look like email addresses, and are not personal data.
 atom(Atom, Ctx) ->
@@ -285,6 +395,35 @@ characters(Chardata) ->
     catch
         error:badarg -> error
     end.
+
+%% Up to Max bytes of chardata as one binary, without converting more than
+%% that. Detectors are byte-oriented, so invalid UTF-8 is kept and invalid code
+%% points become NUL. Returns error for anything that is not text.
+prefix(Chardata, Max) ->
+    try take([Chardata], Max, []) of
+        {Status, Pieces} -> {Status, iolist_to_binary(Pieces)}
+    catch
+        throw:not_text -> error
+    end.
+
+-spec take([term()], integer(), iolist()) -> {ok | cut, iolist()}.
+take([], _Left, Acc) ->
+    {ok, Acc};
+take(_Stack, Left, Acc) when Left =< 0 -> {cut, Acc};
+take([[] | Stack], Left, Acc) ->
+    take(Stack, Left, Acc);
+take([[Head | Tail] | Stack], Left, Acc) ->
+    take([Head, Tail | Stack], Left, Acc);
+take([Binary | Stack], Left, Acc) when is_binary(Binary) ->
+    take(Stack, Left - byte_size(Binary), [Acc, Binary]);
+take([Char | Stack], Left, Acc) when is_integer(Char) ->
+    Encoded = codepoint(Char),
+    take(Stack, Left - byte_size(Encoded), [Acc, Encoded]);
+take(_Stack, _Left, _Acc) ->
+    throw(not_text).
+
+codepoint(Char) when Char >= 0, Char < 16#D800; Char > 16#DFFF, Char =< 16#10FFFF -> <<Char/utf8>>;
+codepoint(_Char) -> <<0>>.
 
 text(Binary, Ctx) ->
     logger_redact_text:scan(Binary, Ctx).

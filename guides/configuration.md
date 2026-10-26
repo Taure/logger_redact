@@ -7,6 +7,7 @@ key of the `logger_redact` application environment. Every key is optional.
 |---|---|---|
 | `deny_keys` | `password`, `pass`, `passphrase`, `secret`, `credentials`, `token`, `api_key`, `authorization`, `cookie`, `session_id`, `pin_code` and others | Keys whose values are always dropped as class `secret` |
 | `deny_stems` | `passw`, `secret`, `token`, `apikey`, `privatekey`, `authoriz` | Substrings that mark a key as `secret` |
+| `deny_suffixes` | `pass`, `pwd`, `passwd`, `pin`, `cookie`, `credential`, `credentials`, `dsn`, `sessionid` | Endings that mark a key as `secret`, such as `db_pass` or `session_cookie` |
 | `key_classes` | `email`, `phone`, `msisdn`, `ip`, `device_id`, `personnummer`, `card_number`, `iban` and others | Maps a key to a class |
 | `allow_keys` | `[]` | Keys whose values are kept as they are, without scanning |
 | `actions` | see below | Maps a class to `drop`, `hmac` or `keep` |
@@ -17,8 +18,8 @@ key of the `logger_redact` application environment. Every key is optional.
 | `max_depth` | `12` | Nesting depth after which terms are replaced |
 | `max_elements` | `2000` | Elements per list, map or tuple after which the rest is replaced |
 | `max_scan_bytes` | `16384` | Bytes scanned per binary; the rest is replaced |
-| `max_event_bytes` | `262144` | Bytes scanned per event, counting text in a list again when the list is scanned joined; text after that is replaced |
-| `max_event_terms` | `100000` | List, map and tuple elements walked per event; containers after that are replaced |
+| `max_event_bytes` | `65536` | Bytes scanned per event, counting text in a list again when the list is scanned joined; text after that is replaced. The message and the metadata each get this budget |
+| `max_event_terms` | `20000` | List, map and tuple elements walked per event; containers after that are replaced |
 
 Keys are compared after lowercasing ASCII and removing `_` and `-`, so
 `password`, `Password`, `"pass-word"` and `<<"PASS_WORD">>` are the same key.
@@ -27,12 +28,27 @@ Atom, binary and charlist keys are treated alike.
 ## What is scanned
 
 Detectors scan binaries, charlists and other chardata (a list of text pieces is
-also scanned joined), format strings, atoms, and integers of ten digits or
-more. A format string that contains sensitive text is formatted with the
-redacted arguments and passed on as a string. Node names are kept. Bitstrings
-that are not binaries are replaced. In events with domain `[otp]`, the
-arguments of `{Module, Function, Args}` tuples, such as the request in a
-`gen_server:call` timeout, are replaced but keep their count.
+also scanned joined), atoms, and integers and floats of ten digits or more.
+Integers too large to be an identifier are replaced. Bitstrings that are not
+binaries are replaced. Node names are kept, and atoms used as map keys or as
+the first element of a pair are not scanned.
+
+A `{Format, Args}` message is rendered with the redacted arguments and the
+result scanned, since text can be split between the format string and the
+arguments. If anything is found, the message becomes `{string, Text}`;
+otherwise it is passed on unchanged.
+
+A `report_cb` in the metadata runs after the filter. It is kept only if it
+captures no variables and its output for the redacted report scans clean.
+Otherwise it is removed and the formatter prints the redacted report.
+
+Text is scanned up to `max_scan_bytes`. The cut moves back to the last
+whitespace in the final 256 bytes, so no partial value is left before the
+marker.
+
+In events with domain `[otp]`, the arguments of `{Module, Function, Args}`
+tuples, such as the request in a `gen_server:call` timeout, are replaced but
+keep their count.
 
 ## Actions
 

@@ -62,7 +62,20 @@ deny_keys_in_every_form(_Config) ->
     More = logger_redact:redact(#{
         passphrase => ~"c5", credentials => #{pass => ~"c6"}, pin_code => ~"c7", pass => ~"c8"
     }),
-    no_canaries(More, [~"c5", ~"c6", ~"c7", ~"c8"]).
+    no_canaries(More, [~"c5", ~"c6", ~"c7", ~"c8"]),
+    Suffixed = logger_redact:redact(#{
+        db_pass => ~"c9",
+        smtp_pass => ~"c10",
+        db_pwd => ~"c11",
+        user_pin => ~"c12",
+        session_cookie => ~"c13",
+        aws_credentials => ~"c14",
+        sentry_dsn => ~"c15",
+        compass => ~"c16"
+    }),
+    no_canaries(Suffixed, [~"c9", ~"c10", ~"c11", ~"c12", ~"c13", ~"c14", ~"c15", ~"c16"]),
+    ok = logger_redact:install(#{deny_suffixes => []}),
+    #{db_pass := ~"kept"} = logger_redact:redact(#{db_pass => ~"kept"}).
 
 stems_catch_compound_keys(_Config) ->
     ok = logger_redact:install(),

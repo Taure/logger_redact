@@ -155,7 +155,11 @@ load_key(#{key_provider := Provider}) ->
             ok;
         {error, Reason} ->
             ok = logger_redact_key:erase(),
-            ?LOG_WARNING(#{what => logger_redact_key_unavailable, reason => Reason})
+            ?LOG_WARNING(#{what => logger_redact_key_unavailable, reason => key_error(Reason)})
     end;
 load_key(_Hmac) ->
     ok.
+
+%% A provider's error can carry the key it rejected.
+key_error(Reason) when is_atom(Reason) -> Reason;
+key_error(_Reason) -> provider_error.

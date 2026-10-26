@@ -24,6 +24,9 @@
     oversize_binary_is_truncated/1,
     match_limit_redacts_whole_binary/1,
     detector_error_redacts_whole_binary/1,
+    invalid_span_redacts_whole_binary/1,
+    international_email/1,
+    bearer_any_case/1,
     custom_detector/1,
     charlist_and_format_args/1
 ]).
@@ -48,6 +51,9 @@ all() ->
         oversize_binary_is_truncated,
         match_limit_redacts_whole_binary,
         detector_error_redacts_whole_binary,
+        invalid_span_redacts_whole_binary,
+        international_email,
+        bearer_any_case,
         custom_detector,
         charlist_and_format_args
     ].
@@ -168,6 +174,17 @@ detector_error_redacts_whole_binary(_Config) ->
     ok = logger_redact:install(#{detectors => [{lr_test_detector, #{mode => error}}]}),
     ~"[REDACTED:ticket]" = r(~"see TCK-12345678"),
     ~"no anchor" = r(~"no anchor").
+
+invalid_span_redacts_whole_binary(_Config) ->
+    ok = logger_redact:install(#{detectors => [{lr_test_detector, #{mode => bad_span}}]}),
+    ~"[REDACTED:ticket]" = r(~"TCK-12345678 customer ticket").
+
+international_email(_Config) ->
+    [~"[REDACTED:email]" = r(E) || E <- [~"andré@example.com", ~"anna@exämple.se", ~"a@b.рф"]],
+    ~"hej [REDACTED:email]" = r(~"hej björn@example.se").
+
+bearer_any_case(_Config) ->
+    ~"bEaReR [REDACTED:credential]" = r(~"bEaReR opaqueTOKEN123456").
 
 custom_detector(_Config) ->
     ok = logger_redact:install(#{detectors => [{lr_test_detector, #{}}]}),

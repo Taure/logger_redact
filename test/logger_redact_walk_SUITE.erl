@@ -18,7 +18,19 @@
     invalid_utf8_redacts_only_that_binary/1,
     integers_atoms_and_bitstrings/1,
     otp_message_and_call_arguments/1,
-    otp_stacktrace_is_kept/1
+    otp_stacktrace_is_kept/1,
+    format_and_arguments_are_scanned_joined/1,
+    improper_iolist_is_joined/1,
+    invalid_byte_does_not_skip_join/1,
+    huge_values_are_bounded/1,
+    large_fields_do_not_blank_others/1,
+    report_cb_with_captured_data_is_removed/1,
+    report_cb_rebuilding_text_is_removed/1,
+    clean_report_cb_is_kept/1,
+    invalid_code_point_charlist_is_scanned/1,
+    cut_does_not_leave_partial_value/1,
+    improper_lists_keep_the_event/1,
+    floats_are_scanned/1
 ]).
 
 all() ->
@@ -35,7 +47,19 @@ all() ->
         invalid_utf8_redacts_only_that_binary,
         integers_atoms_and_bitstrings,
         otp_message_and_call_arguments,
-        otp_stacktrace_is_kept
+        otp_stacktrace_is_kept,
+        format_and_arguments_are_scanned_joined,
+        improper_iolist_is_joined,
+        invalid_byte_does_not_skip_join,
+        huge_values_are_bounded,
+        large_fields_do_not_blank_others,
+        report_cb_with_captured_data_is_removed,
+        report_cb_rebuilding_text_is_removed,
+        clean_report_cb_is_kept,
+        invalid_code_point_charlist_is_scanned,
+        cut_does_not_leave_partial_value,
+        improper_lists_keep_the_event,
+        floats_are_scanned
     ].
 
 init_per_testcase(_Case, Config) ->
@@ -136,6 +160,93 @@ otp_stacktrace_is_kept(_Config) ->
     #{msg := {report, #{error_info := {error, badarg, Stack}}}} =
         filter_report(#{error_info => {error, badarg, Stack}}, #{domain => [otp]}).
 
+format_and_arguments_are_scanned_joined(_Config) ->
+    #{msg := {string, Bearer}} = filter({"Authorization: Bearer ~s", [~"opaqueTOKEN123456"]}),
+    absent(Bearer, ~"opaqueTOKEN"),
+    #{msg := {string, Email}} = filter({"~s@~s", ["anna", "example.se"]}),
+    absent(Email, ~"anna"),
+    #{msg := {string, Card}} = filter({"card ~w ~w ~w ~w", [4111, 1111, 1111, 1111]}),
+    ~"card [REDACTED:pan]" = Card,
+    #{msg := {"user ~s logged in", ["anna"]}} = filter({"user ~s logged in", ["anna"]}).
+
+improper_iolist_is_joined(_Config) ->
+    ~"Bearer [REDACTED:credential]" = r(improper(~"Bearer ", ~"opaqueTOKEN123456")),
+    absent(r(improper(~"anna@", ~"example.se")), ~"anna").
+
+invalid_byte_does_not_skip_join(_Config) ->
+    Out = r([~"anna@", ~"example.se", <<255>>]),
+    absent(Out, ~"anna"),
+    #{msg := {"to ~s", [Line]}} = filter({"to ~s", [[~"anna@", ~"example.se", <<255>>]]}),
+    absent(Line, ~"anna").
+
+huge_values_are_bounded(_Config) ->
+    Huge = binary_to_integer(binary:copy(~"7", 1000000)),
+    Long = lists:duplicate(1000000, $a),
+    Bad = Long ++ [-1],
+    Event = #{
+        int => Huge,
+        ints => lists:duplicate(50, Huge),
+        chars => lists:duplicate(2000, Long),
+        bad => lists:duplicate(2000, Bad)
+    },
+    {Micros, Out} = timer:tc(fun() -> r(Event) end),
+    ct:log("~p ms", [Micros div 1000]),
+    true = Micros < 500000,
+    #{int := ~"[REDACTED integer]"} = Out.
+
+large_fields_do_not_blank_others(_Config) ->
+    Big = binary:copy(~"x", 140000),
+    Out = logger_redact_filter:filter(
+        #{
+            level => error,
+            msg => {report, #{a => Big, b => Big, user_id => ~"u-123"}},
+            meta => #{request_id => ~"r-456", header => Big}
+        },
+        []
+    ),
+    #{msg := {report, #{user_id := ~"u-123"}}, meta := #{request_id := ~"r-456"}} = Out.
+
+report_cb_with_captured_data_is_removed(_Config) ->
+    Secret = integer_to_binary(erlang:unique_integer([positive])),
+    Fun = fun(_Report) -> {"~s", [Secret]} end,
+    #{meta := Meta} = filter_report(#{what => login}, #{report_cb => Fun}),
+    false = maps:is_key(report_cb, Meta).
+
+report_cb_rebuilding_text_is_removed(_Config) ->
+    Fun = fun lr_test_fun:join_report/1,
+    #{meta := Meta} = filter_report(#{u => ~"anna", d => ~"example.se"}, #{report_cb => Fun}),
+    false = maps:is_key(report_cb, Meta).
+
+clean_report_cb_is_kept(_Config) ->
+    Fun = fun lr_test_fun:join_report/1,
+    #{meta := #{report_cb := Kept}} =
+        filter_report(#{u => ~"anna", d => ~"local"}, #{report_cb => Fun}),
+    true = Kept =:= Fun.
+
+invalid_code_point_charlist_is_scanned(_Config) ->
+    absent(r("anna@example.se" ++ [-1]), ~"anna"),
+    absent(r([16#D800 | "4111111111111111"]), ~"4111111111111111").
+
+cut_does_not_leave_partial_value(_Config) ->
+    Pad = binary:copy(~"x ", 8188),
+    Out = r(<<Pad/binary, "anna@example.se tail">>),
+    nomatch = binary:match(Out, ~"anna"),
+    Card = r(<<(binary:copy(~"x ", 8186))/binary, "4111 1111 1111 1111">>),
+    nomatch = binary:match(Card, ~"4111"),
+    {_, _} = binary:match(Out, ~"[TRUNCATED bytes=").
+
+improper_lists_keep_the_event(_Config) ->
+    Improper = improper(a, b),
+    {m, f, 1, []} = r({m, f, Improper, []}),
+    #{msg := {report, #{reason := {gen_server, call, [a | _]}}}} =
+        filter_report(#{reason => {gen_server, call, Improper}}, #{domain => [otp]}),
+    #{msg := {"~p", Args}} = filter({"~p", Improper}),
+    true = Args =:= Improper.
+
+floats_are_scanned(_Config) ->
+    #{card := <<"[REDACTED:pan]", _/binary>>, ratio := 0.5} =
+        r(#{card => 4111111111111111.0, ratio => 0.5}).
+
 filter(Msg) ->
     logger_redact_filter:filter(#{level => error, msg => Msg, meta => #{}}, []).
 
@@ -148,6 +259,10 @@ filter_report(Report, Meta) ->
 r(Term) ->
     logger_redact:redact(Term).
 
+-spec improper(term(), dynamic()) -> dynamic().
+improper(Head, Tail) ->
+    [Head | Tail].
+
 r_drop(Term) ->
     ok = logger_redact:install(#{actions => #{email => drop}}),
     r(Term).
@@ -156,4 +271,7 @@ absent(Binary, Canary) when is_binary(Binary) ->
     nomatch = binary:match(Binary, Canary),
     ok;
 absent(Chardata, Canary) ->
-    absent(unicode:characters_to_binary(Chardata), Canary).
+    case unicode:characters_to_binary(Chardata) of
+        Binary when is_binary(Binary) -> absent(Binary, Canary);
+        _Invalid -> absent(iolist_to_binary(Chardata), Canary)
+    end.

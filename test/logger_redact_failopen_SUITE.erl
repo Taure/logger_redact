@@ -20,6 +20,7 @@
     foreign_filter_under_our_id_is_not_installed/1,
     crashing_key_provider_installs_with_drop/1,
     bad_return_key_provider_does_not_log_key/1,
+    key_provider_error_reason_is_not_logged/1,
     malformed_event_is_stopped/1,
     env_key_provider/1
 ]).
@@ -36,6 +37,7 @@ all() ->
         foreign_filter_under_our_id_is_not_installed,
         crashing_key_provider_installs_with_drop,
         bad_return_key_provider_does_not_log_key,
+        key_provider_error_reason_is_not_logged,
         malformed_event_is_stopped,
         env_key_provider
     ].
@@ -159,6 +161,15 @@ malformed_event_is_stopped(_Config) ->
     stop = apply(logger_redact_filter, filter, [not_an_event, []]),
     #{msg := {report, #{logger_redact := failed}}} =
         apply(logger_redact_filter, filter, [#{level => error, msg => bogus, meta => #{}}, []]).
+
+key_provider_error_reason_is_not_logged(_Config) ->
+    Key = ~"canary-rejected-key-0123456789abcdef",
+    ok = logger_redact:install(#{
+        hmac => #{key_provider => {lr_test_key, #{fail => {bad_key, Key}}}}
+    }),
+    Events = lr_capture_h:collect(200),
+    [_] = [E || #{msg := {report, #{reason := provider_error}}} = E <- Events],
+    survived(Key, Events).
 
 env_key_provider(_Config) ->
     Name = "LOGGER_REDACT_TEST_KEY",

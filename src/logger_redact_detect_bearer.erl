@@ -7,7 +7,10 @@
 init(Opts) ->
     logger_redact_detector:compile(~"(?i)\\b(?:bearer|basic)\\s+([A-Za-z0-9._~+/=-]{8,})", Opts).
 
-keywords(_State) -> [~"Bearer", ~"bearer", ~"BEARER", ~"Basic", ~"basic", ~"BASIC"].
+keywords(_State) -> cases(~"bearer") ++ cases(~"basic").
+
+cases(<<>>) -> [<<>>];
+cases(<<C, Rest/binary>>) -> [<<V, Tail/binary>> || V <- [C, C - 32], Tail <- cases(Rest)].
 
 scan(Text, State) -> logger_redact_detector:regex(Text, State, 1).
 

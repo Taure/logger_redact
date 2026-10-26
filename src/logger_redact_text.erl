@@ -1,15 +1,16 @@
 -module(logger_redact_text).
 -moduledoc false.
 
--export([scan/2, replacement/3, dropped/1, budget/2, spend/3]).
+-export([scan/2, replacement/3, dropped/1, budget/2, spend/3, spent/1]).
 
 -define(BYTES, 1).
 -define(TERMS, 2).
+-define(CUT_WINDOW, 256).
 -define(TRUNCATED(Bytes), iolist_to_binary([~"[TRUNCATED bytes=", integer_to_binary(Bytes), ~"]"])).
 
 -spec scan(binary(), logger_redact_policy:policy()) -> binary().
-scan(Binary, Policy) ->
-    case spend(bytes, byte_size(Binary), Policy) of
+scan(Binary, #{max_scan_bytes := Max} = Policy) ->
+    case spend(bytes, min(byte_size(Binary), Max), Policy) of
         true -> bounded(Binary, Policy);
         false -> ?TRUNCATED(byte_size(Binary))
     end.
@@ -32,14 +33,25 @@ spend(Kind, Amount, #{budget := Budget}) ->
             ok = counters:sub(Budget, Index, Amount),
             true;
         false ->
-            false
+            exhaust(Budget)
     end.
+
+%% Once either budget runs out the rest of the event is truncated, so an
+%% oversized event costs no more than the budget it was given.
+exhaust(Budget) ->
+    ok = counters:put(Budget, ?BYTES, 0),
+    ok = counters:put(Budget, ?TERMS, 0),
+    false.
+
+-spec spent(logger_redact_policy:policy()) -> boolean().
+spent(#{budget := none}) -> false;
+spent(#{budget := Budget}) -> counters:get(Budget, ?BYTES) =:= 0.
 
 index(bytes) -> ?BYTES;
 index(terms) -> ?TERMS.
 
 bounded(Binary, #{max_scan_bytes := Max} = Policy) when byte_size(Binary) > Max ->
-    Head = utf8_prefix(binary:part(Binary, 0, Max)),
+    Head = utf8_prefix(cut(binary:part(Binary, 0, Max))),
     Dropped = byte_size(Binary) - byte_size(Head),
     <<(bounded(Head, Policy))/binary, (?TRUNCATED(Dropped))/binary>>;
 bounded(Binary, #{prefilter := none}) ->
@@ -92,15 +104,24 @@ detect(
 
 found(Module, Binary, State) ->
     try Module:scan(Binary, State) of
-        Spans when is_list(Spans) -> [{S, L} || {S, L} <- Spans, valid_span(S, L, Binary)];
+        Spans when is_list(Spans) -> checked(Spans, Binary, []);
         _Error -> error
     catch
         _:_ -> error
     end.
 
-valid_span(Start, Length, Binary) ->
-    is_integer(Start) andalso is_integer(Length) andalso Start >= 0 andalso Length > 0 andalso
-        Start + Length =< byte_size(Binary).
+checked([{Start, Length} | Rest], Binary, Acc) when
+    is_integer(Start),
+    is_integer(Length),
+    Start >= 0,
+    Length > 0,
+    Start + Length =< byte_size(Binary)
+->
+    checked(Rest, Binary, [{Start, Length} | Acc]);
+checked([], _Binary, Acc) ->
+    Acc;
+checked(_Invalid, _Binary, _Acc) ->
+    error.
 
 %% Overlapping spans are joined, so no part of either match survives.
 merge([{S1, L1, Class}, {S2, L2, _} | Rest]) when S2 < S1 + L1 ->
@@ -116,6 +137,26 @@ splice(Binary, At, [{Start, Length, Class} | Rest], Policy) ->
     Replacement = replacement(Class, binary:part(Binary, Start, Length), Policy),
     Tail = splice(Binary, Start + Length, Rest, Policy),
     <<(binary:part(Binary, At, Start - At))/binary, Replacement/binary, Tail/binary>>.
+
+%% A cut through the middle of a value would leave part of it, such as
+%% "anna@exam", for no detector to find. The cut moves back to the last
+%% whitespace near the limit that does not continue a number such as a spaced
+%% card number, or drops the whole window if there is none.
+cut(Head) ->
+    Window = min(?CUT_WINDOW, byte_size(Head)),
+    Keep = byte_size(Head) - Window,
+    Tail = binary:part(Head, Keep, Window),
+    Spaces = binary:matches(Tail, [~" ", ~"\n", ~"\t", ~"\r"]),
+    binary:part(Head, 0, Keep + boundary(lists:reverse(Spaces), Tail)).
+
+boundary([{Pos, _} | Rest], Tail) when is_integer(Pos) ->
+    case Tail of
+        <<_:Pos/binary, _, Next, _/binary>> when Next >= $0, Next =< $9 -> boundary(Rest, Tail);
+        <<_:Pos/binary, _, $+, _/binary>> -> boundary(Rest, Tail);
+        _ -> Pos + 1
+    end;
+boundary(_None, _Tail) ->
+    0.
 
 utf8_prefix(Binary) ->
     case unicode:characters_to_binary(Binary) of
