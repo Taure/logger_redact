@@ -4,6 +4,7 @@
 -include_lib("kernel/include/logger.hrl").
 
 -export([
+    suite/0,
     all/0,
     init_per_testcase/2,
     end_per_testcase/2,
@@ -24,6 +25,9 @@
     malformed_event_is_stopped/1,
     env_key_provider/1
 ]).
+
+suite() ->
+    [{timetrap, {seconds, 5}}].
 
 all() ->
     [

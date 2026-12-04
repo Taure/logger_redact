@@ -4,6 +4,7 @@
 -include_lib("kernel/include/logger.hrl").
 
 -export([
+    suite/0,
     all/0,
     groups/0,
     init_per_group/2,
@@ -28,6 +29,9 @@
 %% [{Canary, LeaksWithoutFilter}]. The baseline group asserts the second
 %% element, which encodes a claim about stock OTP 28/29 behaviour. The
 %% redacted group asserts no canary survives and no report_cb crashed.
+
+suite() ->
+    [{timetrap, {seconds, 5}}].
 
 all() ->
     [{group, baseline}, {group, redacted}].

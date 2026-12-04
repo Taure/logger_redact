@@ -4,6 +4,7 @@
 -include_lib("kernel/include/logger.hrl").
 
 -export([
+    suite/0,
     all/0,
     end_per_testcase/2,
     deny_keys_in_every_form/1,
@@ -31,6 +32,9 @@
 ]).
 
 -define(KEY, binary:copy(~"k", 32)).
+
+suite() ->
+    [{timetrap, {seconds, 5}}].
 
 all() ->
     [

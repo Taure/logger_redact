@@ -3,6 +3,7 @@
 -include_lib("common_test/include/ct.hrl").
 
 -export([
+    suite/0,
     all/0,
     end_per_testcase/2,
     init_per_testcase/2,
@@ -30,6 +31,9 @@
     custom_detector/1,
     charlist_and_format_args/1
 ]).
+
+suite() ->
+    [{timetrap, {seconds, 5}}].
 
 all() ->
     [

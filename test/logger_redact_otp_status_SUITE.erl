@@ -3,6 +3,7 @@
 -include_lib("common_test/include/ct.hrl").
 
 -export([
+    suite/0,
     all/0,
     init_per_testcase/2,
     gen_server_get_status_hides_state/1,
@@ -13,6 +14,9 @@
 
 %% Stock OTP behaviour when format_status/1 crashes. The documented contract
 %% is that state is hidden; each case asserts what OTP actually does.
+
+suite() ->
+    [{timetrap, {seconds, 5}}].
 
 all() ->
     [
