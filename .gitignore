@@ -5,3 +5,8 @@ rebar3.crashdump
 *.plt
 doc/
 bom.xml
+ct_run.*
+ct_log_cache
+all_runs.html
+suite.log.latest.html
+variables-*
