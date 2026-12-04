@@ -22,7 +22,8 @@ load(#{path := Path}) ->
 Configure it as `#{hmac => #{key_provider => {my_vault_key, #{path => ...}}}}`.
 Keys must be at least 32 bytes and key IDs binaries, or the load fails with
 `{error, invalid_key}`. A provider that crashes or returns anything else is
-treated as `{error, provider_failed}` or `{error, invalid_return}`.
+treated as `{error, provider_failed}` or `{error, invalid_return}`, and a
+provider that is not `{Module, Map}` as `{error, invalid_provider}`.
 
 The key is held in a closure in `persistent_term`, which keeps it out of
 printed terms and crash reports. Code running on the node can still read it.
@@ -36,7 +37,7 @@ printed terms and crash reports. Code running on the node can still read it.
 -callback load(Opts :: map()) -> {ok, KeyId :: binary(), Key :: binary()} | {error, term()}.
 
 -doc "Loads a key from a provider and makes it active.".
--spec load({module(), map()}) -> ok | {error, term()}.
+-spec load(term()) -> ok | {error, term()}.
 load({Module, Opts}) when is_atom(Module), is_map(Opts) ->
     try Module:load(Opts) of
         {ok, KeyId, Key} when is_binary(KeyId), is_binary(Key), byte_size(Key) >= ?MIN_KEY_BYTES ->
@@ -49,7 +50,9 @@ load({Module, Opts}) when is_atom(Module), is_map(Opts) ->
             {error, invalid_return}
     catch
         _:_ -> {error, provider_failed}
-    end.
+    end;
+load(_Provider) ->
+    {error, invalid_provider}.
 
 -doc false.
 -spec pseudonym(atom(), iodata(), 1..32) -> {ok, binary()} | error.

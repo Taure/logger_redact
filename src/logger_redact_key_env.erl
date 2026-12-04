@@ -14,7 +14,7 @@ variable. Generate one with `openssl rand -base64 32`.
 -export([load/1]).
 
 -spec load(#{env := string(), key_id => binary()}) ->
-    {ok, binary(), binary()} | {error, not_set | invalid}.
+    {ok, binary(), binary()} | {error, not_set | invalid | invalid_key_id}.
 load(#{env := Name} = Opts) ->
     case os:getenv(Name) of
         false -> {error, not_set};
@@ -34,5 +34,6 @@ base64(Encoded) ->
         error:_ -> invalid
     end.
 
-key(KeyId, Key) when is_binary(KeyId), is_binary(Key) -> {ok, KeyId, Key};
+key(KeyId, _Key) when not is_binary(KeyId) -> {error, invalid_key_id};
+key(KeyId, Key) when is_binary(Key) -> {ok, KeyId, Key};
 key(_KeyId, _Invalid) -> {error, invalid}.

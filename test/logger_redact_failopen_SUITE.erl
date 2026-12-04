@@ -23,7 +23,8 @@
     bad_return_key_provider_does_not_log_key/1,
     key_provider_error_reason_is_not_logged/1,
     malformed_event_is_stopped/1,
-    env_key_provider/1
+    env_key_provider/1,
+    provider_options_must_be_a_map/1
 ]).
 
 suite() ->
@@ -43,7 +44,8 @@ all() ->
         bad_return_key_provider_does_not_log_key,
         key_provider_error_reason_is_not_logged,
         malformed_event_is_stopped,
-        env_key_provider
+        env_key_provider,
+        provider_options_must_be_a_map
     ].
 
 init_per_testcase(_Case, Config) ->
@@ -180,6 +182,7 @@ env_key_provider(_Config) ->
     {error, not_set} = logger_redact_key_env:load(#{env => Name}),
     true = os:putenv(Name, "not base64!"),
     {error, invalid} = logger_redact_key_env:load(#{env => Name}),
+    {error, invalid_key_id} = apply(logger_redact_key_env, load, [#{env => Name, key_id => "k1"}]),
     true = os:putenv(Name, binary_to_list(base64:encode(binary:copy(~"k", 32))) ++ "\n"),
     try
         {ok, ~"k1", Key} = logger_redact_key_env:load(#{env => Name}),
@@ -191,6 +194,15 @@ env_key_provider(_Config) ->
     after
         os:unsetenv(Name)
     end.
+
+provider_options_must_be_a_map(_Config) ->
+    Secret = ~"canary-vault-token-0123456789",
+    Provider = {lr_test_key, [{token, Secret}]},
+    {error, invalid_provider} = logger_redact_key:load(Provider),
+    ok = apply(logger_redact, install, [#{hmac => #{key_provider => Provider}}]),
+    Events = lr_capture_h:collect(200),
+    [_] = [E || #{msg := {report, #{reason := invalid_provider}}} = E <- Events],
+    survived(Secret, Events).
 
 survived(Canary, Events) ->
     [] = [E || E <- Events, binary:match(term_to_binary(E), Canary) =/= nomatch],
