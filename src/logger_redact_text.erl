@@ -1,7 +1,7 @@
 -module(logger_redact_text).
 -moduledoc false.
 
--export([scan/2, replacement/3, dropped/1, budget/2, spend/3, spent/1]).
+-export([scan/2, replacement/3, dropped/1, budget/2, spend/3, spent/1, head/1]).
 
 -define(BYTES, 1).
 -define(TERMS, 2).
@@ -51,7 +51,7 @@ index(bytes) -> ?BYTES;
 index(terms) -> ?TERMS.
 
 bounded(Binary, #{max_scan_bytes := Max} = Policy) when byte_size(Binary) > Max ->
-    Head = utf8_prefix(cut(binary:part(Binary, 0, Max))),
+    Head = head(binary:part(Binary, 0, Max)),
     Dropped = byte_size(Binary) - byte_size(Head),
     <<(bounded(Head, Policy))/binary, (?TRUNCATED(Dropped))/binary>>;
 bounded(Binary, #{prefilter := none}) ->
@@ -157,6 +157,12 @@ boundary([{Pos, _} | Rest], Tail) when is_integer(Pos) ->
     end;
 boundary(_None, _Tail) ->
     0.
+
+%% Text cut at a byte limit ends at the last whitespace before it, so no partial
+%% value is left before the marker.
+-spec head(binary()) -> binary().
+head(Binary) ->
+    utf8_prefix(cut(Binary)).
 
 utf8_prefix(Binary) ->
     case unicode:characters_to_binary(Binary) of

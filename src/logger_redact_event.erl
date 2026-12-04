@@ -11,12 +11,6 @@
 -define(MAX_SCANNED_INTEGER, (1 bsl 128)).
 -define(MAX_KEY_BYTES, 256).
 -define(MAX_PSEUDONYM_BYTES, 512).
--define(IS_LOCATION(Location),
-    (Location =:= [] orelse
-        (is_tuple(hd(Location)) andalso tuple_size(hd(Location)) =:= 2 andalso
-            (element(1, hd(Location)) =:= file orelse element(1, hd(Location)) =:= line orelse
-                element(1, hd(Location)) =:= error_info)))
-).
 -define(IS_CLASS(Atom), (Atom =:= error orelse Atom =:= exit orelse Atom =:= throw)).
 -define(META_PASSTHROUGH, [
     time, pid, gl, mfa, file, line, domain, report_cb, error_logger, logger_formatter
@@ -97,11 +91,12 @@ format_only(Format, Text, Args, Ctx) ->
 %% A chars_limit would shorten the earlier arguments and keep the later ones,
 %% hiding a join that the formatter prints in full. The arguments are already
 %% bounded by the walk, but a field width or precision is not, so a format
-%% that would pad beyond what is scanned is not rendered.
+%% that would pad beyond what is scanned is not rendered. The width of `~p` and
+%% `~P` is a line length, not padding, so Ranch's `~999999p` is rendered.
 rendered(Format, Args, #{max_scan_bytes := Max}) ->
     try io_lib:scan_format(Format, Args) of
         Directives ->
-            case [D || #{width := W, precision := P} = D <- Directives, wider(W, P, Max)] of
+            case [D || D <- Directives, is_map(D), wider(D, Max)] of
                 [] -> characters(io_lib:build_text(Directives));
                 _Padded -> oversized
             end
@@ -109,9 +104,12 @@ rendered(Format, Args, #{max_scan_bytes := Max}) ->
         _:_ -> error
     end.
 
-wider(Width, _Precision, Max) when is_integer(Width), Width > Max -> true;
-wider(_Width, Precision, Max) when is_integer(Precision), Precision > Max -> true;
-wider(_Width, _Precision, _Max) -> false.
+wider(#{control_char := C, precision := P}, Max) when C =:= $p; C =:= $P ->
+    over(P, Max);
+wider(#{width := W, precision := P}, Max) ->
+    over(W, Max) orelse over(P, Max).
+
+over(N, Max) -> is_integer(N) andalso N > Max.
 
 %% A report_cb runs in the formatter, after this filter, and can rebuild
 %% sensitive text from redacted fields, print what its closure captured, or
@@ -157,6 +155,22 @@ report_text(Fun, Report, _Ctx) when is_function(Fun, 2) ->
 report_text(_Fun, _Report, _Ctx) ->
     error.
 
+%% A stack frame's location is a list of `{Key, Value}` pairs with atom keys,
+%% such as `file`, `line` and `error_info`. Matching any such list keeps a
+%% frame with a location key added later from printing its arguments.
+location([], _Left) -> true;
+location(_Location, 0) -> false;
+location([{Key, _Value} | Rest], Left) when is_atom(Key) -> location(Rest, Left - 1);
+location(_Location, _Left) -> false.
+
+tuple_term(Tuple, #{max_elements := Max}, _Depth) when tuple_size(Tuple) > Max ->
+    summarise(Tuple);
+tuple_term(Tuple, Ctx, Depth) ->
+    case logger_redact_text:spend(terms, tuple_size(Tuple), Ctx) of
+        true -> tuple(Tuple, Ctx, Depth);
+        false -> ?TRUNCATED
+    end.
+
 meta(Meta, Policy) ->
     #{K => meta_value(K, V, Policy) || K := V <- Meta}.
 
@@ -182,21 +196,19 @@ walk(List, Ctx, Depth) when is_list(List) ->
         true -> ?TRUNCATED;
         false -> list(List, Ctx, Depth)
     end;
-walk({Module, Function, Args, Location}, #{max_elements := Max} = Ctx, Depth) when
-    is_atom(Module), is_atom(Function), is_list(Args), is_list(Location), ?IS_LOCATION(Location)
+walk({Module, Function, Args, Location} = Tuple, #{max_elements := Max} = Ctx, Depth) when
+    is_atom(Module), is_atom(Function), is_list(Args), is_list(Location)
 ->
-    {Module, Function, bounded_length(Args, Max, 0), walk(Location, Ctx, Depth + 1)};
+    case location(Location, Max) of
+        true -> {Module, Function, bounded_length(Args, Max, 0), walk(Location, Ctx, Depth + 1)};
+        false -> tuple_term(Tuple, Ctx, Depth)
+    end;
 walk({Module, Function, Args}, #{otp := true} = Ctx, _Depth) when
     is_atom(Module), is_atom(Function), is_list(Args), not ?IS_CLASS(Module)
 ->
     {Module, Function, arguments(Args, Ctx)};
-walk(Tuple, #{max_elements := Max}, _Depth) when is_tuple(Tuple), tuple_size(Tuple) > Max ->
-    summarise(Tuple);
 walk(Tuple, Ctx, Depth) when is_tuple(Tuple) ->
-    case logger_redact_text:spend(terms, tuple_size(Tuple), Ctx) of
-        true -> tuple(Tuple, Ctx, Depth);
-        false -> ?TRUNCATED
-    end;
+    tuple_term(Tuple, Ctx, Depth);
 walk(Binary, Ctx, _Depth) when is_binary(Binary) ->
     text(Binary, Ctx);
 walk(Bitstring, _Ctx, _Depth) when is_bitstring(Bitstring) ->
@@ -404,7 +416,7 @@ long_charlist(List, #{max_scan_bytes := Max} = Ctx, Depth) ->
     end.
 
 cut(Text, Ctx) ->
-    <<(text(Text, Ctx))/binary, (?TRUNCATED)/binary>>.
+    <<(text(logger_redact_text:head(Text), Ctx))/binary, (?TRUNCATED)/binary>>.
 
 %% Text split across list elements, such as [~"Bearer " | Token], is only found
 %% when the elements are scanned joined. Each element is scanned on its own

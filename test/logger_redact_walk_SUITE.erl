@@ -45,7 +45,10 @@
     invalid_code_point_charlist_is_scanned/1,
     cut_does_not_leave_partial_value/1,
     improper_lists_keep_the_event/1,
-    floats_are_scanned/1
+    floats_are_scanned/1,
+    ranch_line_width_is_rendered/1,
+    frame_location_is_walked/1,
+    integer_text_is_cut_or_kept/1
 ]).
 
 suite() ->
@@ -91,7 +94,10 @@ all() ->
         invalid_code_point_charlist_is_scanned,
         cut_does_not_leave_partial_value,
         improper_lists_keep_the_event,
-        floats_are_scanned
+        floats_are_scanned,
+        ranch_line_width_is_rendered,
+        frame_location_is_walked,
+        integer_text_is_cut_or_kept
     ].
 
 init_per_testcase(_Case, Config) ->
@@ -414,17 +420,23 @@ wide_formats_are_not_rendered(_Config) ->
 
 node_names_are_kept(_Config) ->
     _ = os:cmd("epmd -daemon"),
-    case net_kernel:start('lr@host.example.com', #{name_domain => longnames}) of
+    Name = list_to_atom("lr_" ++ os:getpid() ++ "@host.example.com"),
+    case net_kernel:start(Name, #{name_domain => longnames}) of
         {ok, _Pid} ->
             try
-                true = node() =:= r(node()),
-                ~"[REDACTED:email]" = r('app@host.example.com')
+                known_node()
             after
                 net_kernel:stop()
             end;
+        {error, {already_started, _Pid}} ->
+            known_node();
         {error, Reason} ->
-            {skip, {no_distribution, Reason}}
+            ct:fail({no_distribution, Reason})
     end.
+
+known_node() ->
+    true = node() =:= r(node()),
+    ~"[REDACTED:email]" = r('app@host.example.com').
 
 only_stack_frames_lose_arguments(_Config) ->
     {user, created, [a, b], [c]} = r({user, created, [a, b], [c]}),
@@ -470,3 +482,24 @@ absent(Chardata, Canary) ->
         Binary when is_binary(Binary) -> absent(Binary, Canary);
         _Invalid -> absent(iolist_to_binary(Chardata), Canary)
     end.
+
+ranch_line_width_is_rendered(_Config) ->
+    Format =
+        "Ranch listener ~p had connection process started with ~p:start_link/3 at ~p exit "
+        "with reason: ~999999p~n",
+    #{msg := {Format, [ref, mod, pid, {badarg, ~"[REDACTED:email]"}]}} =
+        filter({Format, [ref, mod, pid, {badarg, ~"anna@example.se"}]}),
+    #{msg := {"~999999p~n", [badarg]}} = filter({"~999999p~n", [badarg]}),
+    #{msg := {string, ~"[TRUNCATED]"}} = filter({"~999999s", ["a"]}).
+
+frame_location_is_walked(_Config) ->
+    {m, f, 1, [{error_info, #{cause := ~"[REDACTED:email]"}}]} =
+        r({m, f, [~"hunter2"], [{error_info, #{cause => ~"anna@example.se"}}]}),
+    {m, f, 1, [{file, "m.erl"}, {password, ~"[REDACTED:secret]"}]} =
+        r({m, f, [a], [{file, "m.erl"}, {password, ~"hunter2"}]}),
+    {auth, login, 2, [{column, 1}]} = r({auth, login, [~"anna", ~"hunter2"], [{column, 1}]}).
+
+integer_text_is_cut_or_kept(_Config) ->
+    ok = logger_redact:install(#{max_scan_bytes => 12}),
+    ~"x [TRUNCATED]" = r("x anna@example.se and more" ++ [x]),
+    [16#110000, $a, x] = r([16#110000, $a, x]).
