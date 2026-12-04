@@ -29,7 +29,8 @@
     international_email/1,
     bearer_any_case/1,
     custom_detector/1,
-    charlist_and_format_args/1
+    charlist_and_format_args/1,
+    bearer_after_header_or_long/1
 ]).
 
 suite() ->
@@ -59,7 +60,8 @@ all() ->
         international_email,
         bearer_any_case,
         custom_detector,
-        charlist_and_format_args
+        charlist_and_format_args,
+        bearer_after_header_or_long
     ].
 
 end_per_testcase(_Case, _Config) ->
@@ -204,3 +206,13 @@ charlist_and_format_args(_Config) ->
 
 r(Term) ->
     logger_redact:redact(Term).
+
+bearer_after_header_or_long(_Config) ->
+    ~"Authorization: Bearer [REDACTED:credential]" =
+        r(~"Authorization: Bearer correcthorsebatterystaple"),
+    ~"authorization: basic [REDACTED:credential]" = r(~"authorization: basic secretsecret"),
+    ~"proxy-authorization=\"Bearer [REDACTED:credential]\"" =
+        r(~"proxy-authorization=\"Bearer abc\""),
+    ~"Bearer [REDACTED:credential]" = r(~"Bearer my_static_service_secret"),
+    ~"Bearer kxqzvmrtplwnhsjd" = r(~"Bearer kxqzvmrtplwnhsjd"),
+    ~"the bearer tokens expired" = r(~"the bearer tokens expired").
