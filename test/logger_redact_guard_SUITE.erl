@@ -15,7 +15,10 @@
     guard_restores_after_otp_removes_filter/1,
     sys_config_filter_uses_default_policy/1,
     uninstall_is_not_undone_by_guard/1,
-    install_false_leaves_filter_out/1
+    install_false_leaves_filter_out/1,
+    install_false_guards_sys_config_filter/1,
+    install_keeps_running_guard/1,
+    check_reports_before_repair/1
 ]).
 
 -define(GUARD_CHECKS, 200).
@@ -31,15 +34,25 @@ all() ->
         guard_restores_after_otp_removes_filter,
         sys_config_filter_uses_default_policy,
         uninstall_is_not_undone_by_guard,
-        install_false_leaves_filter_out
+        install_false_leaves_filter_out,
+        install_false_guards_sys_config_filter,
+        install_keeps_running_guard,
+        check_reports_before_repair
     ].
 
 init_per_testcase(sys_config_filter_uses_default_policy, Config) ->
     Config;
 init_per_testcase(install_false_leaves_filter_out, Config) ->
     application:set_env(logger_redact, install, false),
-    init_per_testcase(started, Config);
+    start_app(Config);
+init_per_testcase(install_false_guards_sys_config_filter, Config) ->
+    application:set_env(logger_redact, install, false),
+    ok = logger:add_primary_filter(logger_redact, {fun logger_redact_filter:filter/2, []}),
+    start_app(Config);
 init_per_testcase(_Case, Config) ->
+    start_app(Config).
+
+start_app(Config) ->
     application:set_env(logger_redact, guard_interval, 50),
     {ok, _} = application:ensure_all_started(logger_redact),
     Config.
@@ -56,7 +69,8 @@ passthrough(_Event, _Arg) -> ignore.
 crash(_Event, _Arg) -> error(boom).
 
 app_start_installs_filter(_Config) ->
-    ok = logger_redact:assert_installed().
+    ok = logger_redact:assert_installed(),
+    ok = logger_redact_guard:check().
 
 guard_restores_after_prepend(_Config) ->
     ok = logger:add_primary_filter(other, {fun ?MODULE:passthrough/2, []}),
@@ -66,6 +80,8 @@ guard_restores_after_prepend(_Config) ->
     ok.
 
 guard_restores_after_removal(_Config) ->
+    ok = logger:remove_primary_filter(logger_redact),
+    ok = await_installed(40),
     ok = logger:remove_primary_filter(logger_redact),
     ok = await_installed(40).
 
@@ -101,6 +117,7 @@ uninstall_is_not_undone_by_guard(_Config) ->
     ok = await_installed(40).
 
 install_false_leaves_filter_out(_Config) ->
+    ok = logger_redact:uninstall(),
     undefined = whereis(logger_redact_guard),
     receive
     after ?GUARD_CHECKS -> ok
@@ -108,6 +125,23 @@ install_false_leaves_filter_out(_Config) ->
     {error, not_installed} = logger_redact:assert_installed(),
     ok = logger_redact:install(),
     true = is_pid(whereis(logger_redact_guard)).
+
+install_false_guards_sys_config_filter(_Config) ->
+    true = is_pid(whereis(logger_redact_guard)),
+    ok = logger:remove_primary_filter(logger_redact),
+    ok = await_installed(40).
+
+install_keeps_running_guard(_Config) ->
+    Guard = whereis(logger_redact_guard),
+    true = is_pid(Guard),
+    ok = logger_redact:install(#{deny_keys => [my_field]}),
+    Guard = whereis(logger_redact_guard),
+    ok = logger_redact:assert_installed().
+
+check_reports_before_repair(_Config) ->
+    ok = logger:remove_primary_filter(logger_redact),
+    {error, not_installed} = logger_redact_guard:check(),
+    ok = logger_redact_guard:check().
 
 await_installed(0) ->
     {error, timeout};

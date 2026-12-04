@@ -12,7 +12,7 @@ start_link(Guard) ->
 init(Guard) ->
     {ok, {#{strategy => one_for_one, intensity => 10, period => 10}, [guard() || Guard]}}.
 
--spec start_guard() -> ok.
+-spec start_guard() -> ok | {error, {guard_not_started, term()}}.
 start_guard() ->
     case whereis(?MODULE) of
         undefined -> ok;
@@ -25,16 +25,17 @@ stop_guard() ->
         undefined ->
             ok;
         _Pid ->
-            case supervisor:terminate_child(?MODULE, ?GUARD) of
-                ok -> ok;
-                {error, not_found} -> ok
-            end
+            stopped(supervisor:terminate_child(?MODULE, ?GUARD))
     end.
 
 started({ok, _Pid}) -> ok;
 started({error, running}) -> ok;
 started({error, not_found}) -> started(supervisor:start_child(?MODULE, guard()));
-started({error, {already_started, _Pid}}) -> ok.
+started({error, {already_started, _Pid}}) -> ok;
+started({error, Reason}) -> {error, {guard_not_started, Reason}}.
+
+stopped(ok) -> ok;
+stopped({error, not_found}) -> ok.
 
 guard() ->
     Interval = application:get_env(logger_redact, guard_interval, 1000),

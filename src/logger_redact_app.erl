@@ -10,7 +10,8 @@ start(_Type, _Args) ->
         true -> ok = logger_redact:install(policy_env());
         false -> ok
     end,
-    logger_redact_sup:start_link(Install =:= true).
+    Guard = Install =:= true orelse logger_redact:assert_installed() =/= {error, not_installed},
+    logger_redact_sup:start_link(Guard).
 
 stop(_State) ->
     ok.

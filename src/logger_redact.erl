@@ -42,6 +42,10 @@ the filter first among the primary filters. If the key cannot be loaded the
 filter is still installed and `hmac` classes are dropped. A key from an earlier
 install is erased when `Config` names no provider. If the application is
 running, its guard is started.
+
+Raises if `Config` has an unknown option, an invalid action or conflicting
+`key_classes`, before anything is changed. Returns `{error, _}` if the filter
+cannot be placed or the guard cannot be started.
 """.
 -spec install(logger_redact_policy:config()) -> ok | {error, term()}.
 install(Config) ->
