@@ -30,7 +30,8 @@
     bearer_any_case/1,
     custom_detector/1,
     charlist_and_format_args/1,
-    bearer_after_header_or_long/1
+    bearer_after_header_or_long/1,
+    match_limit_fails_closed_per_detector/1
 ]).
 
 suite() ->
@@ -61,7 +62,8 @@ all() ->
         bearer_any_case,
         custom_detector,
         charlist_and_format_args,
-        bearer_after_header_or_long
+        bearer_after_header_or_long,
+        match_limit_fails_closed_per_detector
     ].
 
 end_per_testcase(_Case, _Config) ->
@@ -125,19 +127,40 @@ pan_requires_luhn(_Config) ->
     ~"[REDACTED:pan]" = r(~"4111111111111111"),
     ~"[REDACTED:pan] ok" = r(~"5555-5555-5555-4444 ok"),
     ~"4111111111111112" = r(~"4111111111111112"),
+    ~"[REDACTED:pan]" = r(~"4222222222222"),
     ~"order 1234567890123" = r(~"order 1234567890123").
 
 iban_requires_mod97(_Config) ->
     ~"[REDACTED:iban]" = r(~"SE45 5000 0000 0583 9825 7466"),
     ~"[REDACTED:iban]" = r(~"GB82WEST12345698765432"),
-    ~"SE45 5000 0000 0583 9825 7467" = r(~"SE45 5000 0000 0583 9825 7467").
+    ~"SE45 5000 0000 0583 9825 7467" = r(~"SE45 5000 0000 0583 9825 7467"),
+    ~"[REDACTED:iban]" = r(~"NO93 8601 1117 947"),
+    ~"AA21 1234 5678 90" = r(~"AA21 1234 5678 90").
 
+%% Valid numbers are from Skatteverket's published test personnummer and
+%% samordningsnummer. The rejected ones have dates no person can have.
 personnummer_requires_date_and_luhn(_Config) ->
-    ~"[REDACTED:national_id]" = r(~"19121212-1212"),
-    ~"[REDACTED:national_id]" = r(~"121212-1212"),
-    ~"[REDACTED:national_id]" = r(~"191212121212"),
-    ~"121212-1213" = r(~"121212-1213"),
-    ~"121312-1212" = r(~"121312-1212").
+    Valid = [
+        ~"20181231-2385",
+        ~"181231-2385",
+        ~"201812312385",
+        ~"230101-2395",
+        ~"20230101-2395",
+        ~"901231+9803",
+        ~"160161-2383",
+        ~"19160391-2385"
+    ],
+    [~"[REDACTED:national_id]" = r(V) || V <- Valid],
+    Invalid = [
+        ~"900031-9807",
+        ~"901331-9802",
+        ~"901200-9800",
+        ~"901232-9802",
+        ~"901260-9807",
+        ~"901292-9809",
+        ~"181231-2386"
+    ],
+    [I = r(I) || I <- Invalid].
 
 phone_international(_Config) ->
     ~"call [REDACTED:phone] now" = r(~"call +46 70 123 45 67 now"),
@@ -216,3 +239,20 @@ bearer_after_header_or_long(_Config) ->
     ~"Bearer [REDACTED:credential]" = r(~"Bearer my_static_service_secret"),
     ~"Bearer kxqzvmrtplwnhsjd" = r(~"Bearer kxqzvmrtplwnhsjd"),
     ~"the bearer tokens expired" = r(~"the bearer tokens expired").
+
+match_limit_fails_closed_per_detector(_Config) ->
+    Cases = [
+        {logger_redact_detect_personnummer, ~"pnr 181231-2385", ~"[REDACTED:national_id]"},
+        {logger_redact_detect_pan, ~"card 4111111111111111", ~"[REDACTED:pan]"},
+        {logger_redact_detect_iban, ~"iban NO9386011117947", ~"[REDACTED:iban]"}
+    ],
+    [
+        begin
+            ok = logger_redact:install(#{
+                match_limit => 1, detectors => [Detector], replace => [detectors]
+            }),
+            Out = r(In)
+        end
+     || {Detector, In, Out} <- Cases
+    ],
+    ok.

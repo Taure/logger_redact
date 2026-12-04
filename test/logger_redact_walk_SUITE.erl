@@ -174,7 +174,7 @@ invalid_utf8_redacts_only_that_binary(_Config) ->
 
 integers_atoms_and_bitstrings(_Config) ->
     #{card := ~"[REDACTED:pan]", pnr := ~"[REDACTED:national_id]", count := 42} =
-        r(#{card => 4111111111111111, pnr => 191212121212, count => 42}),
+        r(#{card => 4111111111111111, pnr => 201812312385, count => 42}),
     ~"[REDACTED:email]" = r_drop('anna@example.se'),
     ok = r(ok),
     ~"[REDACTED]" = r(<<"anna@example.se", 1:1>>),
