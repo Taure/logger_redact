@@ -24,7 +24,9 @@
     key_provider_error_reason_is_not_logged/1,
     malformed_event_is_stopped/1,
     env_key_provider/1,
-    provider_options_must_be_a_map/1
+    provider_options_must_be_a_map/1,
+    failed_event_keeps_only_safe_meta/1,
+    valid_messages_pass/1
 ]).
 
 suite() ->
@@ -45,7 +47,9 @@ all() ->
         key_provider_error_reason_is_not_logged,
         malformed_event_is_stopped,
         env_key_provider,
-        provider_options_must_be_a_map
+        provider_options_must_be_a_map,
+        failed_event_keeps_only_safe_meta,
+        valid_messages_pass
     ].
 
 init_per_testcase(_Case, Config) ->
@@ -203,6 +207,26 @@ provider_options_must_be_a_map(_Config) ->
     Events = lr_capture_h:collect(200),
     [_] = [E || #{msg := {report, #{reason := invalid_provider}}} = E <- Events],
     survived(Secret, Events).
+
+failed_event_keeps_only_safe_meta(_Config) ->
+    Meta = #{pid => self(), line => 7, request_id => ~"canary-meta-secret"},
+    #{msg := {report, #{logger_redact := failed}}, meta := #{} = Safe} =
+        apply(logger_redact_filter, filter, [#{level => error, msg => bogus, meta => Meta}, []]),
+    [line, pid] = lists:sort(maps:keys(Safe)).
+
+valid_messages_pass(_Config) ->
+    ok = logger_redact:install(),
+    Pass = fun(Msg) ->
+        #{msg := Msg} = logger_redact_filter:filter(#{level => info, msg => Msg, meta => #{}}, [])
+    end,
+    Pass({report, #{a => 1}}),
+    Pass({report, [{a, 1}]}),
+    Pass({string, "plain"}),
+    Pass({string, ~"plain"}),
+    Pass({"plain ~p", [1]}),
+    Pass({~"plain ~p", [1]}),
+    Pass({'plain ~p', [1]}),
+    ok.
 
 survived(Canary, Events) ->
     [] = [E || E <- Events, binary:match(term_to_binary(E), Canary) =/= nomatch],
