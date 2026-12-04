@@ -1,18 +1,36 @@
 # Configuration
 
 The policy is a map, passed to `logger_redact:install/1` or set as the `policy`
-key of the `logger_redact` application environment. Every key is optional, and
-an unknown key or action raises.
+key of the `logger_redact` application environment. Every key is optional. An
+unknown option, an action other than `drop`, `hmac` or `keep`, or two
+spellings of one `key_classes` key with different classes raises, and nothing
+is installed. Class names are not checked, since `classify/2` can introduce
+any class, so a misspelt class in `actions` is ignored. Keys inside `hmac`
+other than `key_provider` and `bytes` are ignored. With the application's
+`install` set to `true`, an invalid `policy` stops the application from
+starting.
 
 `deny_keys`, `deny_stems`, `deny_suffixes`, `key_classes`, `allow_keys`,
 `detectors` and `otp_summarise` add to their defaults, so configuring one key
 keeps the built-in rules. A detector configured as `{Module, Opts}` replaces
-the default entry for that module. To start from nothing, name the option in
-`replace`:
+the default entry for that module. To start from nothing, set the option and
+name it in `replace`; naming an option in `replace` without setting it keeps
+its defaults:
 
 ```erlang
 #{deny_suffixes => [~"pass"], replace => [deny_suffixes]}
 ```
+
+To drop one default, start from `logger_redact_policy:defaults/0`, remove it,
+and replace the option:
+
+```erlang
+#{detectors := Detectors} = logger_redact_policy:defaults(),
+#{detectors => Detectors -- [logger_redact_detect_phone], replace => [detectors]}
+```
+
+`key_classes` keys are compared after normalising, so `~"IP"` overrides the
+default `ip`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -31,7 +49,7 @@ the default entry for that module. To start from nothing, name the option in
 | `max_scan_bytes` | `16384` | Bytes scanned per binary; the rest is replaced |
 | `max_event_bytes` | `65536` | Bytes scanned per event, counting text in a list again when the list is scanned joined; text after that is replaced. The message, the metadata and the `report_cb` output each get this budget |
 | `max_event_terms` | `20000` | List, map and tuple elements walked per event; containers after that are replaced |
-| `replace` | `[]` | Options whose defaults are dropped instead of added to |
+| `replace` | `[]` | Options whose defaults are dropped when the option is also set |
 
 Keys are compared after lowercasing ASCII and removing `_`, `-`, spaces and
 `.`, so `password`, `Password`, `"pass-word"` and `<<"Pass Word">>` are the
@@ -54,7 +72,8 @@ arguments. If anything is found, the message becomes `{string, Text}`;
 otherwise it is passed on unchanged. The `format` and `args` of an
 `error_logger` report are treated the same way. A format whose field width or
 precision exceeds `max_scan_bytes` is not rendered, and the message is
-replaced.
+replaced. The width of `~p` and `~P` is a line length rather than padding, so
+a line such as Ranch's `~999999p` is rendered.
 
 A `report_cb` in the metadata would run after the filter, so it is run on the
 redacted report in the filter and replaced by its scanned output. A
@@ -67,13 +86,15 @@ with its characters as integers, so those characters are scanned as text.
 A report too large to walk becomes `#{logger_redact => Summary}`, keeping the
 metadata.
 
-Text is scanned up to `max_scan_bytes`. The cut moves back to the last
-whitespace in the final 256 bytes, so no partial value is left before the
-marker.
+Text is scanned up to `max_scan_bytes`, including text scanned joined from a
+list. The cut moves back to the last whitespace in the final 256 bytes, so no
+partial value is left before the marker.
 
 In events with domain `[otp]`, the arguments of `{Module, Function, Args}`
 tuples, such as the request in a `gen_server:call` timeout, are replaced but
-keep their count.
+keep their count. In any event, the arguments of a stack frame
+`{Module, Function, Args, Location}`, where `Location` is a list of pairs with
+atom keys, are replaced by their count.
 
 Two non-atom map keys that redact to the same text, such as two email
 addresses, become one key, so only one of their values is kept.
@@ -123,7 +144,7 @@ off the node.
 | Key | Default | Meaning |
 |---|---|---|
 | `policy` | `#{}` | The policy installed when the application starts |
-| `install` | `true` | Install the filter and start the guard when the application starts. With `false`, neither happens until `logger_redact:install/1` is called |
+| `install` | `true` | Install the filter and start the guard when the application starts. With `false`, the filter is not installed until `logger_redact:install/1` is called, and the guard starts only if the filter is already configured, for example in `sys.config` |
 | `guard_interval` | `1000` | Milliseconds between the guard's checks |
 
 `logger_redact:uninstall/0` stops the guard before removing the filter, so the
