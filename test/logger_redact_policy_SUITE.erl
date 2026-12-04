@@ -28,7 +28,15 @@
     options_add_to_defaults/1,
     replace_drops_defaults/1,
     invalid_options_are_rejected/1,
-    install_without_provider_erases_key/1
+    install_without_provider_erases_key/1,
+    key_classes_merge_by_spelling/1,
+    keep_action_keeps_detected_text/1,
+    default_policy_is_stored/1,
+    redact_keeps_call_arguments/1,
+    charlist_config_keys_are_normalised/1,
+    pseudonym_length_is_clamped/1,
+    detector_without_keywords_scans_everything/1,
+    dropping_one_default_detector/1
 ]).
 
 -define(KEY, binary:copy(~"k", 32)).
@@ -59,7 +67,15 @@ all() ->
         options_add_to_defaults,
         replace_drops_defaults,
         invalid_options_are_rejected,
-        install_without_provider_erases_key
+        install_without_provider_erases_key,
+        key_classes_merge_by_spelling,
+        keep_action_keeps_detected_text,
+        default_policy_is_stored,
+        redact_keeps_call_arguments,
+        charlist_config_keys_are_normalised,
+        pseudonym_length_is_clamped,
+        detector_without_keywords_scans_everything,
+        dropping_one_default_detector
     ].
 
 end_per_testcase(_Case, _Config) ->
@@ -358,3 +374,56 @@ no_canaries(Term, Canaries) ->
     Bin = term_to_binary(Term),
     [] = [C || C <- Canaries, binary:match(Bin, C) =/= nomatch],
     ok.
+
+key_classes_merge_by_spelling(_Config) ->
+    Filler = #{list_to_atom("field_" ++ integer_to_list(N)) => email || N <- lists:seq(1, 40)},
+    ok = logger_redact:install(#{
+        key_classes => Filler#{~"ip" => secret, "Email" => secret, 'Phone' => secret}
+    }),
+    #{ip := ~"[REDACTED:secret]", email := ~"[REDACTED:secret]", phone := ~"[REDACTED:secret]"} =
+        logger_redact:redact(#{
+            ip => ~"10.0.0.1", email => ~"anna@example.se", phone => ~"0701234567"
+        }),
+    {conflicting_key_classes, [~"ip"]} =
+        compile_error(#{key_classes => #{~"ip" => secret, ip => email}}),
+    {conflicting_key_classes, [~"ip"]} =
+        compile_error(#{key_classes => #{~"ip" => secret, ip => email}, replace => [key_classes]}).
+
+keep_action_keeps_detected_text(_Config) ->
+    ok = logger_redact:install(#{actions => #{email => keep}}),
+    ~"mail anna@example.se" = logger_redact:redact(~"mail anna@example.se").
+
+default_policy_is_stored(_Config) ->
+    ok = logger_redact_policy:erase(),
+    Policy = logger_redact_policy:current(),
+    Policy = persistent_term:get({logger_redact, policy}).
+
+redact_keeps_call_arguments(_Config) ->
+    ok = logger_redact:install(),
+    {m, f, [~"x", ~"[REDACTED:email]"]} = logger_redact:redact({m, f, [~"x", ~"anna@example.se"]}).
+
+charlist_config_keys_are_normalised(_Config) ->
+    ok = logger_redact:install(#{deny_keys => ["My-Field", [0]]}),
+    #{my_field := ~"[REDACTED:secret]", other := 1} =
+        logger_redact:redact(#{my_field => 1, other => 1}).
+
+pseudonym_length_is_clamped(_Config) ->
+    Provider = {lr_test_key, #{key => ?KEY}},
+    ok = logger_redact:install(#{hmac => #{key_provider => Provider, bytes => 1}}),
+    #{email := <<"[email:t1:", _:8/binary, "]">>} =
+        logger_redact:redact(#{email => ~"anna@example.se"}),
+    ok = logger_redact:install(#{hmac => #{key_provider => Provider, bytes => 100}}),
+    #{email := <<"[email:t1:", _:64/binary, "]">>} =
+        logger_redact:redact(#{email => ~"anna@example.se"}).
+
+detector_without_keywords_scans_everything(_Config) ->
+    ok = logger_redact:install(#{detectors => [{lr_test_detector, #{keywords => []}}]}),
+    ~"ref [REDACTED:ticket]" = logger_redact:redact(~"ref TCK-12345678").
+
+dropping_one_default_detector(_Config) ->
+    #{detectors := Defaults} = logger_redact_policy:defaults(),
+    ok = logger_redact:install(#{
+        detectors => Defaults -- [logger_redact_detect_email], replace => [detectors]
+    }),
+    ~"anna@example.se" = logger_redact:redact(~"anna@example.se"),
+    ~"Bearer [REDACTED:credential]" = logger_redact:redact(~"Bearer opaqueTOKEN123456").

@@ -4,6 +4,7 @@
 -export([init/1, keywords/1, scan/2, class/1]).
 
 init(Opts) -> Opts.
+keywords(#{keywords := Keywords}) -> Keywords;
 keywords(_State) -> [~"TCK-"].
 scan(_Text, #{mode := error}) ->
     error;

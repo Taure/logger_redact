@@ -203,7 +203,7 @@ compile(Config) when is_map(Config) ->
         match_limit := MatchLimit
     } = Merged = configured(Config),
     Keys = maps:merge(
-        #{N => {class, Class} || K := Class <- KeyClasses, N <- [normalise_key(K)], is_binary(N)},
+        #{N => {class, Class} || N := Class <- key_classes(KeyClasses)},
         #{N => {class, secret} || K <- DenyKeys, N <- [normalise_key(K)], is_binary(N)}
     ),
     Compiled = [detector(D, MatchLimit) || D <- Detectors],
@@ -297,7 +297,7 @@ configured(Config) ->
     maps:merge(
         Defaults,
         #{
-            Key => combined(Key, default(Key, Defaults), Value, Replace)
+            Key => combined(Key, default_of(Key, Defaults), Value, Replace)
          || Key := Value <- maps:remove(replace, Config)
         }
     ).
@@ -305,7 +305,7 @@ configured(Config) ->
 replaced(Replace) when is_list(Replace) ->
     [option(Key, ?EXTENDED) || Key <- Replace].
 
-default(Key, Defaults) ->
+default_of(Key, Defaults) ->
     case Defaults of
         #{Key := Default} -> Default;
         #{} -> error({unknown_option, Key})
@@ -324,12 +324,23 @@ combined(Key, Default, Value, Replace) ->
     end.
 
 extended(key_classes, Default, Value) when is_map(Default), is_map(Value) ->
-    maps:merge(Default, Value);
+    maps:merge(key_classes(Default), key_classes(Value));
 extended(detectors, Default, Value) when is_list(Default), is_list(Value) ->
     Configured = [detector_module(D) || D <- Value],
     [D || D <- Default, not lists:member(detector_module(D), Configured)] ++ Value;
 extended(_Key, Default, Value) when is_list(Default), is_list(Value) ->
     Default ++ Value.
+
+%% Keys are merged after normalising, so `~"ip"` overrides the default `ip`. Two
+%% spellings of one key with different classes would otherwise be decided by
+%% map order.
+key_classes(KeyClasses) ->
+    Pairs = [{N, Class} || K := Class <- KeyClasses, N <- [normalise_key(K)], is_binary(N)],
+    Merged = maps:from_list(Pairs),
+    case lists:usort([N || {N, Class} <- Pairs, map_get(N, Merged) =/= Class]) of
+        [] -> Merged;
+        Conflicting -> error({conflicting_key_classes, Conflicting})
+    end.
 
 detector_module({Module, _Opts}) -> Module;
 detector_module(Module) -> Module.
