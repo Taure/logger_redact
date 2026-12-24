@@ -34,6 +34,10 @@ printed terms and crash reports. Code running on the node can still read it.
 -define(PERSISTENT_KEY, {logger_redact, hmac_key}).
 -define(MIN_KEY_BYTES, 32).
 
+-doc """
+Returns the key and its ID. Keys must be at least 32 bytes and key IDs
+binaries. `Opts` is the map from the `{Module, Opts}` provider.
+""".
 -callback load(Opts :: map()) -> {ok, KeyId :: binary(), Key :: binary()} | {error, term()}.
 
 -doc "Loads a key from a provider and makes it active.".

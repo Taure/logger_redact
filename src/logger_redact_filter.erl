@@ -18,6 +18,11 @@ Before the application has started, the default policy applies.
 %% passes the original event on unredacted. Every failure therefore ends in a
 %% fixed safe event instead, and the reason is left out because it can carry
 %% the very data being redacted.
+-doc """
+Redacts `Event` with the active policy. If redaction fails, returns a fixed
+event that keeps only the level and safe metadata. Events without a level or
+metadata map are stopped.
+""".
 -spec filter(logger:log_event(), term()) -> logger:filter_return().
 filter(#{level := Level, meta := Meta} = Event, _Arg) when is_atom(Level), is_map(Meta) ->
     try logger_redact_event:redact(Event, logger_redact_policy:current()) of

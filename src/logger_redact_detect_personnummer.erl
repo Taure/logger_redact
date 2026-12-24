@@ -7,13 +7,16 @@ Swedish personnummer and samordningsnummer in `YYMMDD-NNNN`, `YYMMDD+NNNN`,
 
 -export([init/1, keywords/1, scan/2, class/1]).
 
+-doc false.
 init(Opts) ->
     logger_redact_detector:compile(
         ~"(?<![0-9])(?:(?:19|20)[0-9]{2}|[0-9]{2})[0-9]{4}[-+]?[0-9]{4}(?![0-9])", Opts
     ).
 
+-doc false.
 keywords(_State) -> [<<D>> || D <- lists:seq($0, $9)].
 
+-doc false.
 scan(Text, State) ->
     case logger_redact_detector:regex(Text, State) of
         error ->
@@ -22,6 +25,7 @@ scan(Text, State) ->
             [Span || Span <- Spans, valid(logger_redact_detector:digits(binary:part(Text, Span)))]
     end.
 
+-doc false.
 class(_State) -> national_id.
 
 valid([_, _ | Ten]) when length(Ten) =:= 10 ->

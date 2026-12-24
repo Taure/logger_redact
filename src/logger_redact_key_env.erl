@@ -13,6 +13,7 @@ variable. Generate one with `openssl rand -base64 32`.
 
 -export([load/1]).
 
+-doc false.
 -spec load(#{env := string(), key_id => binary()}) ->
     {ok, binary(), binary()} | {error, not_set | invalid | invalid_key_id}.
 load(#{env := Name} = Opts) ->
