@@ -126,8 +126,11 @@ options whose defaults are dropped instead.
     state, last_message, message, queue, postponed, messages, dictionary, log, timeouts, mfargs
 ]).
 
+-doc "A category of sensitive value, such as `email` or `secret`. Its action decides the replacement.".
 -type class() :: atom().
+-doc "What happens to a value of a class: `drop` replaces it with `[REDACTED:Class]`, `hmac` with a keyed pseudonym, and `keep` leaves it.".
 -type action() :: drop | hmac | keep.
+-doc "Policy options, all optional. See the [configuration guide](configuration.html).".
 -type config() :: #{
     deny_keys => [atom() | binary() | string()],
     deny_stems => [atom() | binary() | string()],
@@ -146,6 +149,7 @@ options whose defaults are dropped instead.
     max_event_terms => pos_integer(),
     replace => [atom()]
 }.
+-doc "A compiled policy, as returned by `compile/1`. Treat it as opaque.".
 -type policy() :: #{
     keys := #{binary() => {class, class()} | allow},
     stems := binary:cp() | none,
@@ -258,16 +262,30 @@ default() ->
 stored() ->
     persistent_term:get(?PERSISTENT_KEY, undefined).
 
+-doc false.
 -spec store(policy()) -> ok.
 store(Policy) ->
     persistent_term:put(?PERSISTENT_KEY, Policy).
 
+-doc false.
 -spec erase() -> ok.
 erase() ->
     _ = persistent_term:erase(?PERSISTENT_KEY),
     ok.
 
--doc "Lowercases ASCII and drops `_`, `-`, spaces and `.`. Returns `undefined` for keys that are not text.".
+-doc """
+Lowercases ASCII and drops `_`, `-`, spaces and `.`. Returns `undefined` for
+keys that are not text.
+
+```erlang
+1> logger_redact_policy:normalise_key('X-Api-Key').
+<<"xapikey">>
+2> logger_redact_policy:normalise_key("Session ID").
+<<"sessionid">>
+3> logger_redact_policy:normalise_key(42).
+undefined
+```
+""".
 -spec normalise_key(term()) -> binary() | undefined.
 normalise_key(Key) when is_atom(Key) ->
     normalise_key(atom_to_binary(Key));

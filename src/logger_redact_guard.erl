@@ -13,6 +13,7 @@ window is up to `guard_interval`.
 -export([start_link/1, check/0]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
+-doc false.
 -spec start_link(pos_integer()) -> gen_server:start_ret().
 start_link(Interval) ->
     gen_server:start_link({local, ?MODULE}, ?MODULE, Interval, []).
@@ -26,15 +27,19 @@ check() ->
         {error, not_first} -> {error, not_first}
     end.
 
+-doc false.
 init(Interval) ->
     {ok, schedule(#{interval => Interval})}.
 
+-doc false.
 handle_call(check, _From, State) ->
     {reply, repair(), State}.
 
+-doc false.
 handle_cast(_Request, State) ->
     {noreply, State}.
 
+-doc false.
 handle_info(check, State) ->
     _ = repair(),
     {noreply, schedule(State)};

@@ -4,17 +4,21 @@
 
 -export([init/1, keywords/1, scan/2, class/1]).
 
+-doc false.
 init(Opts) ->
     logger_redact_detector:compile(~"(?<![0-9])[2-6](?:[ -]?[0-9]){12,18}(?![0-9])", Opts).
 
+-doc false.
 keywords(_State) -> [<<D>> || D <- lists:seq($2, $6)].
 
+-doc false.
 scan(Text, State) ->
     case logger_redact_detector:regex(Text, State) of
         error -> error;
         Spans -> [Span || Span <- Spans, valid(binary:part(Text, Span))]
     end.
 
+-doc false.
 class(_State) -> pan.
 
 valid(Candidate) ->

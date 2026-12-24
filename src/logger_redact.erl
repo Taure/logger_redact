@@ -29,6 +29,7 @@ first in the primary filter list. See the [README](readme.html) and the [configu
 -define(MARKER, '$logger_redact').
 -define(SUMMARISED_STATUS, [message, queue, postponed, log, timeouts]).
 
+-doc "A value marked with a class by `classify/2` or `sensitive/1`.".
 -opaque classified() :: {?MARKER, atom(), term()}.
 
 -doc #{equiv => install(#{})}.
@@ -93,7 +94,14 @@ assert_installed() ->
             end
     end.
 
--doc "Redacts any term with the active policy, for data sent elsewhere than `logger`.".
+-doc """
+Redacts any term with the active policy, for data sent elsewhere than `logger`.
+
+```erlang
+1> logger_redact:redact(#{password => ~"hunter2", note => ~"card 4111 1111 1111 1111"}).
+#{password => <<"[REDACTED:secret]">>, note => <<"card [REDACTED:pan]">>}
+```
+""".
 -spec redact(term()) -> term().
 redact(Term) ->
     logger_redact_event:term(Term, logger_redact_policy:current()).
@@ -129,6 +137,11 @@ reason.
 
 ```erlang
 format_status(Status) -> logger_redact:format_status(Status, #{keep => [phase, retries]}).
+```
+
+```erlang
+1> logger_redact:format_status(#{state => #{phase => ready, password => ~"hunter2"}}, #{keep => [phase]}).
+#{state => #{phase => ready, password => <<"[REDACTED binary size=7]">>}}
 ```
 """.
 -spec format_status(map(), #{keep => [term()]}) -> map().

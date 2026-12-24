@@ -8,11 +8,15 @@ them under a key such as `phone` or `msisdn`. Class `phone`.
 
 -export([init/1, keywords/1, scan/2, class/1]).
 
+-doc false.
 init(Opts) ->
     logger_redact_detector:compile(~"\\+[1-9](?:[ -]?\\(?[0-9]\\)?){6,14}(?![0-9])", Opts).
 
+-doc false.
 keywords(_State) -> [~"+"].
 
+-doc false.
 scan(Text, State) -> logger_redact_detector:regex(Text, State).
 
+-doc false.
 class(_State) -> phone.

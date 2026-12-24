@@ -17,6 +17,7 @@ If the inner formatter fails, a fixed line is returned instead, so
 
 -define(FAILED, ~"logger_redact: formatter failed\n").
 
+-doc false.
 -spec format(logger:log_event(), map()) -> unicode:chardata().
 format(Event, Config) ->
     {Module, Inner} = maps:get(formatter, Config, {logger_formatter, #{}}),
@@ -26,6 +27,7 @@ format(Event, Config) ->
         _:_ -> ?FAILED
     end.
 
+-doc false.
 -spec check_config(map()) -> ok | {error, term()}.
 check_config(#{formatter := {Module, Inner}}) when is_atom(Module), is_map(Inner) ->
     case code:ensure_loaded(Module) of
